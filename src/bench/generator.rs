@@ -9,6 +9,9 @@ use crate::MB;
 
 use super::Dataset;
 
+mod seeded;
+pub use seeded::{DatasetKind, SeededGenerator, SeededParameters};
+
 /// Trait for structures that generate datasets.
 pub trait DatasetGenerator {
     /// Parameters necessary for generating the dataset.

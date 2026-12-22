@@ -98,6 +98,16 @@ To access them, use the corresponding feature:
 chunkfs = { version = "0.1", features = ["bench"] }
 ```
 
+Seeded datasets are available through `bench::generator::{SeededGenerator, SeededParameters,
+DatasetKind}`. The modes are `Random`, `Repetitive`, and `Incremental` (local edits to a real file).
+Sizes are in bytes; `dedup_percentage` controls intentional copies of generation blocks,
+not the measured CDC deduplication ratio. Reproducibility requires the same parameters,
+locked `rand` version, and source contents. Outputs must be new files; incremental input is preserved.
+
+```bash
+cargo run --example generate-seeded --features bench -- /tmp/random.bin 1048576 42 random 50
+```
+
 CLI can be used to easily conduct measurements:
 
 ```bash
