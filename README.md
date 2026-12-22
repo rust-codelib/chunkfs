@@ -49,6 +49,10 @@ pub trait Chunker {
 
 Comments for each method are provided in [lib.rs](src/lib.rs).
 
+QuickCDC is available as `chunkers::{QuickChunker, QuickCdcConfig}` and CLI `--chunker quick`.
+Its jump controls, paper reference, experiment methodology and results are in
+[benchmarks/README.md](benchmarks/README.md).
+
 ## Chunking optimization methods (SBC, FBC)
 
 To implement algorithms that optimize how chunks are stored and use them with the file system, 

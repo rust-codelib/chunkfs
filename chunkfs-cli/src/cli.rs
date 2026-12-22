@@ -1,8 +1,8 @@
 use chunkfs::bench::{CDCFixture, Dataset};
 use chunkfs::chunkers::seq::OperationMode;
 use chunkfs::chunkers::{
-    seq, FSChunker, FastChunker, LeapChunker, RabinChunker, SeqChunker, SizeParams, SuperChunker,
-    UltraChunker,
+    seq, FSChunker, FastChunker, LeapChunker, QuickCdcConfig, QuickChunker, RabinChunker,
+    SeqChunker, SizeParams, SuperChunker, UltraChunker,
 };
 use chunkfs::hashers::{Sha256Hasher, SimpleHasher};
 use chunkfs::{ChunkHash, ChunkerRef, DataContainer, Hasher, IterableDatabase, KB};
@@ -38,16 +38,21 @@ enum CliChunker {
     Leap,
     FixedSize,
     Fast,
+    Quick,
 }
 
-fn get_chunker(args: &CliArgs) -> ChunkerRef {
+fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
+    let bytes = |size: usize| {
+        size.checked_mul(KB)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "chunk size exceeds usize"))
+    };
     let params = SizeParams {
-        min: args.min * KB,
-        avg: args.avg * KB,
-        max: args.max * KB,
+        min: bytes(args.min)?,
+        avg: bytes(args.avg)?,
+        max: bytes(args.max)?,
     };
 
-    match args.chunker {
+    let chunker = match args.chunker {
         CliChunker::Super => SuperChunker::new(params).into(),
         CliChunker::Rabin => RabinChunker::new(params).into(),
         CliChunker::Seq => {
@@ -60,7 +65,25 @@ fn get_chunker(args: &CliArgs) -> ChunkerRef {
         CliChunker::Leap => LeapChunker::new(params).into(),
         CliChunker::FixedSize => FSChunker::new(params.min).into(),
         CliChunker::Fast => FastChunker::new(params).into(),
-    }
+        CliChunker::Quick => {
+            let mut config = QuickCdcConfig::new(params);
+            config.skip_bytes = args
+                .quick_jump
+                .map(bytes)
+                .transpose()?
+                .unwrap_or(params.min);
+            config.normalization_bits = args.quick_normalization;
+            config.duplicate_jumps = !args.quick_no_duplicate_jumps;
+            QuickChunker::new(config)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+                .into()
+        }
+    };
+    Ok(chunker)
+}
+
+fn default_quick_normalization() -> u8 {
+    1
 }
 
 #[derive(ValueEnum, Deserialize, Debug, Copy, Clone, PartialEq)]
@@ -90,6 +113,21 @@ struct CliArgs {
     /// Chunking algorithm
     #[arg(long)]
     chunker: CliChunker,
+
+    /// QuickCDC minimum jump size in KB; zero disables this jump
+    #[arg(long)]
+    #[serde(default)]
+    quick_jump: Option<usize>,
+
+    /// QuickCDC mask-bit adjustment around the target size
+    #[arg(long, default_value_t = 1)]
+    #[serde(default = "default_quick_normalization")]
+    quick_normalization: u8,
+
+    /// Disable QuickCDC jumps based on previously seen chunks
+    #[arg(long)]
+    #[serde(default)]
+    quick_no_duplicate_jumps: bool,
 
     /// Mode of operation for SeqCDC algorithm
     #[arg(long, required_if_eq("chunker", "seq"), value_name = "MODE")]
@@ -173,8 +211,6 @@ enum Commands {
     RunConfig,
 }
 
-enum Scenario {}
-
 #[derive(Deserialize)]
 struct Config {
     args: CliArgs,
@@ -206,8 +242,7 @@ impl Cli {
         let path = self.config.as_ref().unwrap();
         let toml = std::fs::read_to_string(path)?;
 
-        let config =
-            toml::from_str::<Config>(&toml).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        let config = toml::from_str::<Config>(&toml).map_err(io::Error::other)?;
 
         if !config.args.report_path.is_dir() {
             let msg = "Report path is not a directory";
@@ -248,7 +283,7 @@ impl Cli {
         B: IterableDatabase<Hash, DataContainer<()>>,
         Hash: ChunkHash,
     {
-        let chunker = get_chunker(args);
+        let chunker = get_chunker(args)?;
 
         match command {
             Commands::Measure {

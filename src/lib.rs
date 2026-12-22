@@ -70,12 +70,13 @@ impl Chunk {
 /// Base functionality for objects that split given data into chunks.
 /// Doesn't modify the given data or do anything else.
 ///
-/// Chunks that are found are returned by [`chunk_data`][Chunker::chunk_data] method.
-/// If some contents were cut because the end of `data` and not the end of the chunk was reached,
-/// it must be returned with [`rest`][Chunker::rest] instead of storing it in the [`chunk_data`][Chunker::chunk_data]'s output.
+/// Returned chunks cover the input in order, including a provisional last chunk.
+/// ChunkFS retains this last chunk and prepends its bytes to the next input buffer;
+/// at end of file the remaining bytes are flushed. A chunker must not commit an
+/// incomplete tail to its learned boundary history.
 pub trait Chunker: Debug {
-    /// Goes through whole `data` and finds chunks. If last chunk is not actually a chunk but a leftover,
-    /// it is returned via [`rest`][Chunker::rest] method and is not contained in the vector.
+    /// Goes through whole `data` and returns contiguous chunks, including the last tail.
+    /// Empty input produces no chunks; nonempty input must be fully covered.
     ///
     /// `empty` is an empty vector whose capacity is determined by [`estimate_chunk_count`][Chunker::estimate_chunk_count].
     /// Resulting chunks should be written right to it, and it should be returned as result.

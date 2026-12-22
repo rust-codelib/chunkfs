@@ -12,7 +12,7 @@ use crate::{ChunkerRef, WriteMeasurements};
 #[derive(Clone, Debug, Default)]
 pub struct DataContainer<K>(Data<K>);
 
-/// Contains either a chunk produced by [Chunker], or a vector of target keys, using which the initial chunk can be restored.
+/// Contains either a chunk produced by [`crate::Chunker`], or a vector of target keys, using which the initial chunk can be restored.
 #[derive(Clone)]
 pub enum Data<K> {
     Chunk(Vec<u8>),
