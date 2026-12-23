@@ -147,7 +147,7 @@ pub fn strictly_increasing_probability(h: usize) -> f64 {
 ///
 /// `μ_raw(h) ≈ 256^h / C(256, h) + (h - 1)`
 ///
-/// For `h = 5, 6, 7, 8`, this yields approximately `129`, `769`, `5483`, and `45053` bytes.
+/// For `h = 5, 6, 7, 8`, this yields approximately `129`, `769`, `5481`, and `45036` bytes.
 pub fn raw_expected_chunk_size(h: usize) -> f64 {
     let h = h.max(1);
     let p = strictly_increasing_probability(h);
@@ -298,8 +298,8 @@ impl Chunker for MiiChunker {
             }
 
             machine.reset();
-            let scan_start = offset + self.min.saturating_sub(self.threshold);
-            let scan_end = (offset + self.max).min(data.len());
+            let scan_start = offset.saturating_add(self.min.saturating_sub(self.threshold));
+            let scan_end = offset.saturating_add(self.max).min(data.len());
             let mut cut_end = scan_end;
 
             for (idx, &byte) in data[scan_start..scan_end].iter().enumerate() {
@@ -585,5 +585,48 @@ mod tests {
         let ro = fs.open_file_readonly("mii-test").unwrap();
         let restored = fs.read_file_complete(&ro).unwrap();
         assert_eq!(restored, payload);
+    }
+
+    #[test]
+    fn max_usize_max_and_repeated_calls_and_tiny_fs_round_trip() {
+        // max == usize::MAX must not overflow `offset + self.max` when offset > 0.
+        let mut unbounded = MiiChunker::with_interval_len(
+            SizeParams {
+                min: 4,
+                avg: 8,
+                max: usize::MAX,
+            },
+            3,
+        );
+        let sample = vec![
+            50, 40, 10, 20, 30, // cut at 5
+            90, 80, 1, 2, 3, // cut at 10
+            70, 60, 50,
+        ];
+        let first = unbounded.chunk_data(&sample, Vec::new());
+        let second = unbounded.chunk_data(&sample, Vec::new());
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 3);
+        assert_eq!(first[0].range(), 0..5);
+        assert_eq!(first[1].range(), 5..10);
+        assert_eq!(first[2].range(), 10..13);
+
+        // Repeated calls on default chunker produce identical boundaries (no leaked state).
+        let buf: Vec<u8> = (0..16_384).map(|i| ((i * 37 + 13) % 256) as u8).collect();
+        let mut mii = MiiChunker::default();
+        assert_eq!(
+            mii.chunk_data(&buf, Vec::new()),
+            mii.chunk_data(&buf, Vec::new())
+        );
+
+        // Tiny file (< min = 2048) round-trips through FileSystem without StorageWriter data loss.
+        let tiny = b"mii-tiny10".to_vec();
+        let mut fs = create_cdc_filesystem(HashMap::default(), Sha256Hasher::default());
+        let mut handle = fs.create_file("tiny-mii", MiiChunker::default()).unwrap();
+        fs.write_to_file(&mut handle, &tiny).unwrap();
+        fs.close_file(handle).unwrap();
+
+        let ro = fs.open_file_readonly("tiny-mii").unwrap();
+        assert_eq!(fs.read_file_complete(&ro).unwrap(), tiny);
     }
 }
