@@ -30,7 +30,7 @@ serde_with = { version = "3", optional = true }
 chrono = { version = "0.4", optional = true, features = ["serde"] }
 
 [features]
-chunkers = ["cdc-chunkers", "fastcdc"]
+chunkers = ["cdc-chunkers", "fastcdc", "serde"]
 hashers = ["sha2"]
 bench = ["uuid", "rand", "itertools", "csv", "serde", "serde_with", "chrono"]
 
@@ -49,4 +49,8 @@ harness = false
 
 [[bench]]
 name = "chunker_sizes"
+harness = false
+
+[[bench]]
+name = "quickcdc"
 harness = false
