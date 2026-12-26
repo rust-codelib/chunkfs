@@ -18,6 +18,9 @@ pub mod seq;
 mod supercdc;
 mod ultra;
 
+#[cfg(any())]
+mod _template;
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
