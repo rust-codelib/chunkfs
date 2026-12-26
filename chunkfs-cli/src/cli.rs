@@ -67,12 +67,12 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         CliChunker::FixedSize => FSChunker::new(params.min).into(),
         CliChunker::Fast => FastChunker::new(params).into(),
         CliChunker::Quick => {
-            let mut config = QuickCdcConfig::new(params);
+            let mut config = QuickCdcConfig::new(sizes);
             config.skip_bytes = args
                 .quick_jump
                 .map(bytes)
                 .transpose()?
-                .unwrap_or(params.min);
+                .unwrap_or(sizes.min());
             config.normalization_bits = args.quick_normalization;
             config.duplicate_jumps = !args.quick_no_duplicate_jumps;
             QuickChunker::new(config)

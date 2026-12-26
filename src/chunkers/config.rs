@@ -11,7 +11,8 @@ use super::SizeParams;
 ///
 /// A chunker whose only parameters are these sizes takes a `ChunkerConfig` directly. A chunker
 /// with parameters of its own keeps the sizes in a `sizes: ChunkerConfig` field of its config, and
-/// that config validates only the chunker's own fields.
+/// that config validates only the chunker's own fields, as [`QuickCdcConfig`](super::QuickCdcConfig)
+/// does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Sizes")]
 pub struct ChunkerConfig {
