@@ -53,6 +53,10 @@ QuickCDC is available as `chunkers::{QuickChunker, QuickCdcConfig}` and CLI `--c
 Its jump controls, paper reference, experiment methodology and results are in
 [benchmarks/README.md](benchmarks/README.md).
 
+Gear is available as `chunkers::{GearChunker, GearConfig}` and CLI `--chunker gear`.
+Its paper reference, experiment methodology and results are in
+[benchmarks/gear.md](benchmarks/gear.md).
+
 ## Chunking optimization methods (SBC, FBC)
 
 To implement algorithms that optimize how chunks are stored and use them with the file system, 
