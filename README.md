@@ -53,6 +53,36 @@ QuickCDC is available as `chunkers::{QuickChunker, QuickCdcConfig}` and CLI `--c
 Its jump controls, paper reference, experiment methodology and results are in
 [benchmarks/README.md](benchmarks/README.md).
 
+### Chunk sizes
+
+`chunkers::ChunkerConfig` holds the minimum, average and maximum chunk size in bytes and guarantees
+`0 < min <= avg <= max`. `ChunkerConfig::new` returns a `ChunkerConfigError` that names the violated
+bound, and deserialization runs the same check. Chunkers that take `SizeParams` get the sizes through
+`SizeParams::from`:
+
+```rust
+use chunkfs::chunkers::{ChunkerConfig, RabinChunker, SizeParams};
+
+let sizes = ChunkerConfig::new(2048, 8192, 65536)?;
+let chunker = RabinChunker::new(SizeParams::from(sizes));
+```
+
+The serialized form is `{"min":2048,"avg":8192,"max":65536}` in JSON and three keys `min`, `avg`, `max`
+in TOML. The CLI checks `--min`, `--avg` and `--max` (in KB) the same way for every chunker and exits with
+an error such as `invalid chunk sizes: min 8192 > avg 4096`.
+
+A chunker whose only parameters are these sizes takes a `ChunkerConfig`. A chunker with parameters of its
+own keeps the sizes in a `sizes: ChunkerConfig` field of its config and validates only its own fields there,
+as `QuickCdcConfig` does:
+
+```rust
+use chunkfs::chunkers::{ChunkerConfig, QuickCdcConfig, QuickChunker};
+
+let mut config = QuickCdcConfig::new(ChunkerConfig::new(2048, 8192, 65536)?);
+config.skip_bytes = 1024;
+let chunker = QuickChunker::new(config)?;
+```
+
 ## Chunking optimization methods (SBC, FBC)
 
 To implement algorithms that optimize how chunks are stored and use them with the file system, 
