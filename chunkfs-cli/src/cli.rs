@@ -1,8 +1,8 @@
 use chunkfs::bench::{CDCFixture, Dataset};
 use chunkfs::chunkers::seq::OperationMode;
 use chunkfs::chunkers::{
-    seq, FSChunker, FastChunker, LeapChunker, QuickCdcConfig, QuickChunker, RabinChunker,
-    SeqChunker, SizeParams, SuperChunker, UltraChunker,
+    seq, ChunkerConfig, FSChunker, FastChunker, LeapChunker, QuickCdcConfig, QuickChunker,
+    RabinChunker, SeqChunker, SizeParams, SuperChunker, UltraChunker,
 };
 use chunkfs::hashers::{Sha256Hasher, SimpleHasher};
 use chunkfs::{ChunkHash, ChunkerRef, DataContainer, Hasher, IterableDatabase, KB};
@@ -46,11 +46,12 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         size.checked_mul(KB)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "chunk size exceeds usize"))
     };
-    let params = SizeParams {
-        min: bytes(args.min)?,
-        avg: bytes(args.avg)?,
-        max: bytes(args.max)?,
-    };
+    let sizes = ChunkerConfig::new(bytes(args.min)?, bytes(args.avg)?, bytes(args.max)?);
+    let sizes = sizes.map_err(|error| {
+        let message = format!("invalid chunk sizes: {error}");
+        io::Error::new(io::ErrorKind::InvalidInput, message)
+    })?;
+    let params = SizeParams::from(sizes);
 
     let chunker = match args.chunker {
         CliChunker::Super => SuperChunker::new(params).into(),
