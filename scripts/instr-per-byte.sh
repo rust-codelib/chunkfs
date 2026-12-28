@@ -35,19 +35,28 @@ BYTES=$("$BIN" --gear-only 0 | sed -n 's/^gear-only: bytes=\([0-9]*\).*/\1/p')
 # Retired instructions of the whole `--gear-only <passes>` process.
 count() {
   if [ "$MODE" = perf ]; then
-    # CSV output, one line per event: "...,instructions,<unit>,<value>,...".
+    # CSV output, one line per event: "<value>,<unit>,<event>,<runtime>,...".
+    # With kernel.perf_event_paranoid >= 2 the event is reported as
+    # "instructions:u" (user space only), and on machines where the PMU is
+    # unavailable the value column reads "<not supported>" — only accept a
+    # numeric value for either column layout perf has used.
     perf stat -e instructions -x, --no-big-num -o "$TMP/stat.$1" \
       -- "$BIN" --gear-only "$1" >/dev/null
     awk -F, '{
       gsub(/"/, "")
       for (i = 1; i <= NF; i++)
-        if ($i == "instructions") { print $(i + 2); exit }
+        if ($i ~ /^instructions(:u)?$/) {
+          if ($1 ~ /^[0-9]+$/) print $1
+          else if ($(i + 2) ~ /^[0-9]+$/) print $(i + 2)
+          exit
+        }
     }' "$TMP/stat.$1"
   else
     valgrind --tool=callgrind --callgrind-out-file="$TMP/callgrind.$1" \
       -- "$BIN" --gear-only "$1" >"$TMP/run.$1.out" 2>"$TMP/vg.$1.log"
-    # callgrind prints the instruction total ("I refs:") at the end of its log.
-    grep 'I refs:' "$TMP/vg.$1.log" | tail -1 | awk '{gsub(",", "", $NF); print $NF}'
+    # callgrind prints the instruction total ("I   refs:") at the end of its
+    # log; the column is space-padded, so match one or more spaces.
+    grep -E 'I +refs:' "$TMP/vg.$1.log" | tail -1 | awk '{gsub(",", "", $NF); print $NF}'
   fi
 }
 
