@@ -227,7 +227,7 @@ fn calibrate(algo: Algo, data: &[u8], mu: usize) -> (SizeParams, usize, f64) {
     refine(algo, data, mu, closest.expect("non-empty candidate grid"))
 }
 
-/// Up to two corrective rounds for the best grid candidate: nudges the
+/// Up to four corrective rounds for the best grid candidate: nudges the
 /// algorithm's main knob (min for Gear and Rabin, avg for FastCDC, the
 /// horizon for AE) so the measured mean lands on the target. Needed because
 /// the seeded datasets concentrate their duplicates in copies of one 16 KiB
@@ -258,8 +258,24 @@ fn refine(
                     mins.push(base.saturating_sub(offset).max(1));
                 }
                 mins.into_iter()
-                    .filter(|&min| min <= sizes.avg && min >= 1)
-                    .map(|min| (SizeParams { min, ..sizes }, horizon))
+                    .filter(|&min| min >= 1 && min <= sizes.max)
+                    // `ChunkerConfig::try_from` in `build` requires
+                    // min <= avg <= max, so a `min` past the starting
+                    // candidate's `avg` (possible when the candidate has
+                    // min == avg and the measured mean asks for a larger
+                    // skip) raises `avg` along with `min` to stay valid.
+                    // Gear's mask depth follows `avg`, so every proposal
+                    // is still judged by its measured mean alone.
+                    .map(|min| {
+                        (
+                            SizeParams {
+                                min,
+                                avg: sizes.avg.max(min),
+                                ..sizes
+                            },
+                            horizon,
+                        )
+                    })
                     .collect()
             }
             Algo::FastCdc => {
