@@ -53,6 +53,19 @@ QuickCDC is available as `chunkers::{QuickChunker, QuickCdcConfig}` and CLI `--c
 Its jump controls, paper reference, experiment methodology and results are in
 [benchmarks/README.md](benchmarks/README.md).
 
+RAM (Rapid Asymmetric Maximum) is available as `chunkers::RamChunker` and CLI `--chunker ram`. It implements
+the algorithm from R. N. S. Widodo, H. Lim, M. Atiquzzaman, "A new content-defined chunking algorithm for data
+deduplication in cloud storage", Future Generation Computer Systems 71, 2017,
+[DOI 10.1016/j.future.2017.02.013](https://doi.org/10.1016/j.future.2017.02.013), with a maximum chunk size.
+Things to know when using it:
+
+- Every chunk except the last is longer than the window `w = max(avg - 256, avg / 2, min - 1)` (in bytes). With
+  sizes of 2/8/64 KiB the shortest chunk is 7937 bytes, not 2048; `min` has an effect only when it is larger
+  than the window given by `avg`.
+- The average chunk size is close to `avg` only on random data.
+- On low-entropy data the window may contain a large byte that has no match later in the chunk. Such chunks are
+  cut at `max`. These boundaries do not depend on the content, so they do not survive a byte shift.
+
 ### Chunk sizes
 
 `chunkers::ChunkerConfig` holds the minimum, average and maximum chunk size in bytes and guarantees
@@ -157,7 +170,7 @@ Options:
       --config <CONFIG>            Path to a config (exclusive)
       --database <DATABASE>        Underlying database [possible values: hashmap]
       --hasher <HASHER>            Hasher used for chunks [possible values: sha256, simple]
-      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast]
+      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast, ram]
       --seq-mode <MODE>            Mode of operation for SeqCDC algorithm [possible values: increasing, decreasing]
       --min <MIN_CHUNK_SIZE>       Minimum chunk size (in KB)
       --avg <AVG_CHUNK_SIZE>       Average chunk size (in KB)
