@@ -10,8 +10,9 @@ boundary fires when the **`d` most significant bits** of the 32-bit hash are
 all zero, with the paper's `d = log2(M)` for a target mean `M`. This
 implementation (`src/chunkers/gear.rs`) uses `d = floor(log2(avg))` (rounded
 down explicitly, clamped to `1..=31`): every scanned byte triggers the
-boundary with probability `2^-d`, and scanning starts `min` bytes after the
-previous cut, so the expected chunk length is about `min + 2^d` — larger than
+boundary with probability `2^-d`, and the first candidate cut is at exactly
+`min` bytes after the previous cut, so the expected chunk length is about
+`min + 2^d` — larger than
 `avg`, because the mask targets `avg` itself. The table is a deterministic
 splitmix64-derived 32-bit table; `Default` takes the sizes of the paper's
 deduplication evaluation, 2/8/64 KiB. The Ddelta post-processing (delta
@@ -61,7 +62,11 @@ scalar, ≈13 instructions per byte on their RAND dataset) and recommends
   (preferring, among candidates already within 3%, the one with the largest
   `max`, so the content-defined configuration wins over cap-dominated ones);
   up to four corrective rounds then nudge the algorithm's main knob (min for
-  Gear and Rabin, avg for FastCDC, the horizon for AE). The calibrated
+  Gear and Rabin, avg for FastCDC, the horizon for AE). For Gear and Rabin a
+  corrective `min` past the starting candidate's `avg` raises `avg` together
+  with `min`, keeping `min <= avg <= max` — without this a best grid
+  candidate with `min == avg` could not move its `min` at all (the rerun
+  below hit exactly that on the incremental 64 KiB row). The calibrated
   parameters are recorded in the CSV and listed below.
 - μ variants: μ = 4/8/16/64 KiB, the target *mean* chunk size.
 - Quality metrics per row: chunk count, min/max/mean/sd chunk length, and
@@ -81,40 +86,50 @@ scalar, ≈13 instructions per byte on their RAND dataset) and recommends
 
 ## Results
 
-The [CSV](gear.csv) has 48 rows. 42 of 48 land within ±3% of the target
+The [CSV](gear.csv) has 48 rows. 43 of 48 land within ±3% of the target
 mean; the exceptions are flagged below.
+
+Rerun note (second review round of #36): the chunker now checks the boundary
+at exactly `min` bytes after the previous cut (previously the first check was
+at `min + 1`), so the boundaries shifted slightly and the experiment was
+rerun end to end with the fixed chunker — all numbers in this report come
+from that rerun. Three Gear rows re-calibrated marginally (the calibrated
+`min` moved by a few bytes; the incremental 64 KiB row now calibrates to
++2.4% instead of the previous +5.8% — its corrective proposals can now raise
+`avg` past the starting candidate, see Method). No other algorithm's
+calibration changed.
 
 ### Throughput (MiB/s)
 | Dataset | target mean | Gear | FastCDC | Rabin | AE |
 |---|---|---:|---:|---:|---:|
-| random | 4 KiB | 1758 | 2307 | 4171 | 697 |
-| random | 8 KiB | 3215 | 1996 | 4738 | 700 |
-| random | 16 KiB | 1854 | 2351 | 5196 | 699 |
-| random | 64 KiB | 8088 | 2435 | 4247 | 700 |
-| repetitive | 4 KiB | 3102 | 2300 | 4191 | 696 |
-| repetitive | 8 KiB | 3187 | 2352 | 2458 | 700 |
-| repetitive | 16 KiB | 3236 | 2364 | 1274 | 701 |
-| repetitive | 64 KiB | 3175 | 2365 | 862 | 700 |
-| incremental | 4 KiB | 1820 | 1993 | 4261 | 702 |
-| incremental | 8 KiB | 3223 | 2357 | 4753 | 699 |
-| incremental | 16 KiB | 1861 | 2023 | 5089 | 704 |
-| incremental | 64 KiB | 5768 | 2383 | 4944 | 703 |
+| random | 4 KiB | 1766 | 2308 | 4234 | 708 |
+| random | 8 KiB | 3225 | 2000 | 4802 | 710 |
+| random | 16 KiB | 1843 | 2379 | 5253 | 710 |
+| random | 64 KiB | 8419 | 2415 | 4330 | 701 |
+| repetitive | 4 KiB | 3038 | 2270 | 4186 | 706 |
+| repetitive | 8 KiB | 3187 | 2350 | 2491 | 698 |
+| repetitive | 16 KiB | 3227 | 2353 | 1301 | 711 |
+| repetitive | 64 KiB | 3283 | 2347 | 879 | 704 |
+| incremental | 4 KiB | 1823 | 1998 | 4332 | 712 |
+| incremental | 8 KiB | 3216 | 2355 | 4870 | 711 |
+| incremental | 16 KiB | 1864 | 2031 | 5128 | 707 |
+| incremental | 64 KiB | 6339 | 2398 | 5015 | 708 |
 
 ### Actual mean chunk size (bytes)
 | Dataset | target mean | Gear | FastCDC | Rabin | AE |
 |---|---|---:|---:|---:|---:|
-| random | 4 KiB | 4157 | 4096 | 4090 | 4120 |
+| random | 4 KiB | 4159 | 4096 | 4090 | 4120 |
 | random | 8 KiB | 8027 | 8473 | 8160 | 7974 |
 | random | 16 KiB | 16644 | 16226 | 16289 | 16644 |
-| random | 64 KiB | 60350 | 61231 | 67109 | 65536 |
-| repetitive | 4 KiB | 4029 | 4049 | 4094 | 4047 |
+| random | 64 KiB | 60787 | 61231 | 67109 | 65536 |
+| repetitive | 4 KiB | 4025 | 4049 | 4094 | 4047 |
 | repetitive | 8 KiB | 8128 | 8176 | 8184 | 8168 |
 | repetitive | 16 KiB | 16289 | 16352 | 16352 | 16352 |
 | repetitive | 64 KiB | 65028 | 65536 | 65028 | 68200 |
-| incremental | 4 KiB | 4165 | 4344 | 4092 | 4102 |
+| incremental | 4 KiB | 4163 | 4344 | 4092 | 4102 |
 | incremental | 8 KiB | 8089 | 8035 | 8176 | 8082 |
 | incremental | 16 KiB | 16513 | 16677 | 16320 | 16644 |
-| incremental | 64 KiB | 69327 | 64035 | 65536 | 65536 |
+| incremental | 64 KiB | 67109 | 64035 | 65536 | 65536 |
 
 ### Dedup ratio (total bytes / bytes in unique chunks)
 | Dataset | target mean | Gear | FastCDC | Rabin | AE |
@@ -122,31 +137,31 @@ mean; the exceptions are flagged below.
 | random | 4 KiB | 1.662 | 1.808 | 1.625 | 1.562 |
 | random | 8 KiB | 1.436 | 1.460 | 1.480 | 1.264 |
 | random | 16 KiB | 1.303 | 1.468 | 1.252 | 1.039 |
-| random | 64 KiB | 1.069 | 1.000 | 1.000 | 1.000 |
-| repetitive | 4 KiB | 3.284 | 3.234 | 3.270 | 2.293 |
+| random | 64 KiB | 1.062 | 1.000 | 1.000 | 1.000 |
+| repetitive | 4 KiB | 3.285 | 3.234 | 3.270 | 2.293 |
 | repetitive | 8 KiB | 1.728 | 1.622 | 1.636 | 1.469 |
 | repetitive | 16 KiB | 1.373 | 1.524 | 1.344 | 1.223 |
 | repetitive | 64 KiB | 1.067 | 1.076 | 1.049 | 1.018 |
 | incremental | 4 KiB | 2.547 | 2.729 | 2.438 | 2.217 |
 | incremental | 8 KiB | 2.006 | 2.000 | 2.004 | 1.687 |
 | incremental | 16 KiB | 1.585 | 1.547 | 1.519 | 1.154 |
-| incremental | 64 KiB | 1.024 | 1.000 | 1.023 | 1.008 |
+| incremental | 64 KiB | 1.041 | 1.000 | 1.023 | 1.008 |
 
 ### Chunk-size SD (bytes), random dataset
 | target mean | Gear | FastCDC | Rabin | AE |
 |---|---:|---:|---:|---:|
-| 4 KiB | 1920 | 2044 | 80 | 283 |
+| 4 KiB | 1918 | 2044 | 80 | 283 |
 | 8 KiB | 3876 | 4653 | 273 | 356 |
 | 16 KiB | 10123 | 5621 | 348 | 685 |
-| 64 KiB | 14079 | 10560 | 10531 | 3607 |
+| 64 KiB | 14194 | 10560 | 10531 | 3607 |
 
 ### Calibrated parameters (min/avg/max bytes; h = AE horizon)
 | Dataset | target mean | Gear | FastCDC | Rabin | AE |
 |---|---|---|---|---|
-| random | 4 KiB | 384/4096/6144 | 1024/4608/32768 | 3584/4096/4096 | 1024/4096/32768 (h=3840) |
+| random | 4 KiB | 386/4096/6144 | 1024/4608/32768 | 3584/4096/4096 | 1024/4096/32768 (h=3840) |
 | random | 8 KiB | 4096/4096/65536 | 1024/9414/65536 | 7168/8192/8192 | 2048/8192/65536 (h=7680) |
 | random | 16 KiB | 2048/16384/131072 | 4096/13304/131072 | 14336/16384/16384 | 4096/16384/131072 (h=16384) |
-| random | 64 KiB | 48280/65536/98304 | 16384/57546/65536 | 57344/65536/524288 | 16384/65536/524288 (h=65536) |
+| random | 64 KiB | 49108/65536/98304 | 16384/57546/65536 | 57344/65536/524288 | 16384/65536/524288 (h=65536) |
 | repetitive | 4 KiB | 2048/2048/4096 | 1024/3072/4096 | 3584/4096/4096 | 1024/4096/32768 (h=3840) |
 | repetitive | 8 KiB | 4096/4096/8192 | 2048/6144/8192 | 6144/8192/8192 | 2048/8192/65536 (h=7680) |
 | repetitive | 16 KiB | 8192/8192/16384 | 4096/12288/16384 | 8192/16384/16384 | 4096/16384/131072 (h=15360) |
@@ -154,7 +169,7 @@ mean; the exceptions are flagged below.
 | incremental | 4 KiB | 512/4096/6144 | 512/5120/32768 | 3584/4096/4096 | 1024/4096/32768 (h=3840) |
 | incremental | 8 KiB | 4096/4096/65536 | 2048/9216/65536 | 7168/8192/8192 | 2048/8192/65536 (h=7680) |
 | incremental | 16 KiB | 2048/16384/131072 | 2048/14336/131072 | 14336/16384/16384 | 4096/16384/131072 (h=16384) |
-| incremental | 64 KiB | 49818/65536/98304 | 16384/49152/65536 | 57344/65536/524288 | 16384/65536/524288 (h=65536) |
+| incremental | 64 KiB | 49831/52495/524288 | 16384/49152/65536 | 57344/65536/524288 | 16384/65536/524288 (h=65536) |
 
 ## Observations
 
@@ -167,16 +182,16 @@ what makes them content-defined.
   `min` is far longer than 4-16 KiB), so at μ = 4-16 KiB the calibration can
   only reach the target by narrowing (min, max) to a ~μ/8-wide window —
   Rabin turns into near-fixed-size cutting (SD/mean 0.01-0.03), which
-  inflates its throughput (4.2-5.2 GiB/s on random and incremental input)
+  inflates its throughput (4.2-5.3 GiB/s on random and incremental input)
   and aligns its cuts with the 16 KiB block structure of the synthetic data. At μ = 64 KiB its
   configuration skips 56 of every 64 KiB (`min` = 57344) and the crate
-  hashes only after `min - 64` bytes, so its 4.2-4.9 GiB/s on random and
+  hashes only after `min - 64` bytes, so its 4.3-5.0 GiB/s on random and
   incremental input measure skipped bytes, not fingerprinting. Gear,
   FastCDC and AE stay content-defined at every target.
 - **Deduplication at equal mean.** Gear and FastCDC trade places without a
   consistent winner: FastCDC leads on random input (1.808 vs 1.662 at 4 KiB,
   1.468 vs 1.303 at 16 KiB) and on incremental input at 4 KiB (2.729 vs
-  2.547), Gear leads on repetitive input at 4-8 KiB (3.284 vs 3.234; 1.728
+  2.547), Gear leads on repetitive input at 4-8 KiB (3.285 vs 3.234; 1.728
   vs 1.622) and on incremental input at 8-16 KiB (2.006 vs 2.000; 1.585 vs
   1.547); the gaps are at most 13 % in either direction. AE has the lowest
   dedup of the four in every row (its chunks are nearly deterministic around
@@ -185,21 +200,23 @@ what makes them content-defined.
   best dedup of the four was an artifact of comparing at unequal actual
   chunk sizes and does not hold at equal means.
 - **Throughput at equal mean.** On the content-defined rows Gear runs at
-  0.76-1.6x of FastCDC's throughput, in both directions (1758-3236 vs
-  1993-2435 MiB/s): the share of prefix bytes skipped by the calibrated
+  0.77-1.6x of FastCDC's throughput, in both directions (1766-3227 vs
+  1998-2379 MiB/s): the share of prefix bytes skipped by the calibrated
   `min` (a quarter to a half of the target) drives the difference more than
   the per-byte hash cost does. AE stays at ≈0.70 GiB/s for every target —
   its per-byte cost is the running-maximum update, independent of `h` — and
-  is the slowest content-defined configuration here. Rabin's 4-5 GiB/s at
+  is the slowest content-defined configuration here. Rabin's 4.2-5.3 GiB/s at
   4-16 KiB is the near-fixed-size degeneration described above.
 - **μ = 64 KiB rows are confounded by the dataset (issue #34).** With all
   duplicates being copies of one 16 KiB block, the boundary statistics at
   mask depth d = 16 stop following 2^-d (measured ≈ 2^-14.6 on the seeded
   random set, ≈ 2^-16 on pure random bytes); the calibration compensates
-  with a larger min (Gear: min ≈ 48 KiB, mean lands at 60-69 KiB instead of
-  65.5 KiB; FastCDC: -6.6% at 64 KiB random, and ±3-6% on three further
-  rows). The throughput of those rows reflects the large skipped prefixes
-  (Gear 5.8-8.1 GiB/s, Rabin 4.2-4.9 GiB/s on random and incremental input)
+  with a larger min (Gear: min ≈ 49 KiB, means land at 60.8-67.1 KiB instead
+  of 65.5 KiB; FastCDC: -6.6% at 64 KiB random). The remaining exceptions
+  are FastCDC +3.4% (random 8 KiB) and +6.1% (incremental 4 KiB), Gear -7.2%
+  and AE +4.1% (64 KiB rows). The throughput of those rows reflects the
+  large skipped prefixes
+  (Gear 6.3-8.4 GiB/s, Rabin 4.3-5.0 GiB/s on random and incremental input)
   more than the algorithms; dedup collapses toward 1.0 for everyone because
   no duplicates exist at 64 KiB granularity in these datasets. Treat the
   64 KiB rows as boundary cases.
@@ -213,7 +230,7 @@ what makes them content-defined.
 - **Survey thesis.** The survey's "Gear is the fastest BSW chunker" cannot
   be cleanly re-tested on this harness at equal means: the Rabin BSW
   baseline only stays content-defined at μ = 64 KiB, where Gear leads
-  1.2-1.9x on random and incremental input — but on rows that the dataset
+  1.3-1.9x on random and incremental input — but on rows that the dataset
   confound (see above). The
   survey's own instrumented numbers (≈599 MiB/s, ≈13 instr/byte for scalar
   Gear vs ≈30 for Rabin, Table VI) remain the primary evidence; locally,
