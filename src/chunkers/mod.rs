@@ -4,6 +4,7 @@ pub use config::{ChunkerConfig, ChunkerConfigError};
 
 pub use fast::FastChunker;
 pub use fixed_size::FSChunker;
+pub use gear::GearChunker;
 pub use leap::LeapChunker;
 pub use quickcdc::{QuickCdcConfig, QuickCdcConfigError, QuickCdcStats, QuickChunker};
 pub use rabin::RabinChunker;
@@ -14,6 +15,7 @@ pub use ultra::UltraChunker;
 mod config;
 mod fast;
 mod fixed_size;
+mod gear;
 mod leap;
 mod quickcdc;
 mod rabin;
