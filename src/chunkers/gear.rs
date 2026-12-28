@@ -18,8 +18,9 @@ use crate::{Chunk, Chunker, KB};
 /// Rabin-style fingerprinting). The paper sets `d = log2(M)` for a target
 /// mean chunk size `M`; here `d = floor(log2(avg))` — rounded down explicitly,
 /// so that `2^d <= avg` — clamped to `1..=31`. Every scanned byte triggers the
-/// boundary with probability `2^-d`, and scanning starts only `min` bytes after
-/// the previous cut, so the expected chunk length is about `min + 2^d`.
+/// boundary with probability `2^-d`; the first candidate cut is at exactly
+/// `min` bytes after the previous cut, so the expected chunk length is about
+/// `min + 2^d`.
 pub struct GearChunker {
     /// Minimum/average/maximum chunk size.
     sizes: ChunkerConfig,
@@ -135,12 +136,18 @@ impl Chunker for GearChunker {
             // the first scan position. Folding fewer bytes keeps the boundaries
             // identical to folding the whole prefix (checked against the paper
             // reference in the tests).
+            //
+            // The first checked position is `scan_start - 1`, the last byte of
+            // the skipped prefix: the boundary at exactly `min` bytes after the
+            // previous cut is a candidate, like in the paper reference and in
+            // QuickCDC (`scan_start >= 1` because `ChunkerConfig` guarantees
+            // `min >= 1`).
             let fold_start = scan_start.saturating_sub(HASH_BITS).max(offset);
             let mut hash = 0u32;
-            for &byte in &data[fold_start..scan_start] {
+            for &byte in &data[fold_start..scan_start - 1] {
                 hash = (hash << 1).wrapping_add(gear[byte as usize]);
             }
-            let mut pos = scan_start;
+            let mut pos = scan_start - 1;
 
             while pos < soft_end {
                 hash = (hash << 1).wrapping_add(gear[data[pos] as usize]);
@@ -344,6 +351,58 @@ mod tests {
             chunker.chunk_data(&data, Vec::new()),
             paper_reference(&data, &table)
         );
+    }
+
+    /// A reference for small size profiles: the paper's scheme with an
+    /// explicit mask constant per profile (`d = floor(log2(avg))` top bits,
+    /// written out — nothing is derived from the chunker's mask arithmetic),
+    /// folding the whole prefix.
+    fn small_sizes_reference(
+        data: &[u8],
+        sizes: ChunkerConfig,
+        mask: u32,
+        gear: &[u32; 256],
+    ) -> Vec<Chunk> {
+        let mut result = Vec::new();
+        let mut offset = 0;
+        while offset < data.len() {
+            let limit = offset.saturating_add(sizes.max()).min(data.len());
+            let mut hash = 0u32;
+            let mut cut = limit;
+            for position in offset..limit {
+                hash = (hash << 1).wrapping_add(gear[data[position] as usize]);
+                if position + 1 - offset >= sizes.min() && hash & mask == 0 {
+                    cut = position + 1;
+                    break;
+                }
+            }
+            result.push(Chunk::new(offset, cut - offset));
+            offset = cut;
+        }
+        result
+    }
+
+    #[test]
+    fn small_size_profiles_match_the_reference() {
+        // Review of #36: the scan used to start at `min + 1`, missing the
+        // boundary at exactly `min`. On small profiles that boundary fires
+        // often (d = 2, 3, 6 for avg = 4, 8, 64), so 64 KiB of random data
+        // diverged from the reference before the fix.
+        let data = random(64 * KB, 40);
+        for (min, avg, max, mask) in [
+            (1usize, 4usize, 16usize, 0xC000_0000_u32),
+            (8, 8, 64, 0xE000_0000),
+            (33, 64, 100, 0xFC00_0000),
+        ] {
+            let table = gear_table();
+            let config = sizes(min, avg, max);
+            let mut chunker = GearChunker::with_gear_table(config, table);
+            assert_eq!(
+                chunker.chunk_data(&data, Vec::new()),
+                small_sizes_reference(&data, config, mask, &table),
+                "profile {min}/{avg}/{max}"
+            );
+        }
     }
 
     #[test]
