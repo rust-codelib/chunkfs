@@ -160,7 +160,7 @@ Options:
       --config <CONFIG>            Path to a config (exclusive)
       --database <DATABASE>        Underlying database [possible values: hashmap]
       --hasher <HASHER>            Hasher used for chunks [possible values: sha256, simple]
-      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast]
+      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast, gear, quick]
       --seq-mode <MODE>            Mode of operation for SeqCDC algorithm [possible values: increasing, decreasing]
       --min <MIN_CHUNK_SIZE>       Minimum chunk size (in KB)
       --avg <AVG_CHUNK_SIZE>       Average chunk size (in KB)
