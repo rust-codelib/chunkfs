@@ -3,7 +3,7 @@ use std::process::{Command, Output};
 
 use chunkfs::chunkers::ChunkerConfig;
 
-const CHUNKERS: [&str; 8] = [
+const CHUNKERS: [&str; 9] = [
     "super",
     "rabin",
     "seq",
@@ -12,6 +12,7 @@ const CHUNKERS: [&str; 8] = [
     "fixed-size",
     "fast",
     "quick",
+    "ram",
 ];
 
 fn binary() -> Command {

@@ -2,7 +2,7 @@ use chunkfs::bench::{CDCFixture, Dataset};
 use chunkfs::chunkers::seq::OperationMode;
 use chunkfs::chunkers::{
     seq, ChunkerConfig, FSChunker, FastChunker, LeapChunker, QuickCdcConfig, QuickChunker,
-    RabinChunker, SeqChunker, SizeParams, SuperChunker, UltraChunker,
+    RabinChunker, RamChunker, SeqChunker, SizeParams, SuperChunker, UltraChunker,
 };
 use chunkfs::hashers::{Sha256Hasher, SimpleHasher};
 use chunkfs::{ChunkHash, ChunkerRef, DataContainer, Hasher, IterableDatabase, KB};
@@ -39,6 +39,7 @@ enum CliChunker {
     FixedSize,
     Fast,
     Quick,
+    Ram,
 }
 
 fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
@@ -79,6 +80,7 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
                 .into()
         }
+        CliChunker::Ram => RamChunker::new(sizes).into(),
     };
     Ok(chunker)
 }
