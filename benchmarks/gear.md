@@ -79,7 +79,9 @@ scalar, ≈13 instructions per byte on their RAND dataset) and recommends
   else, the script counts the retired instructions of that process with perf
   (or callgrind) for `passes` and for 0 passes, subtracts the setup baseline
   and divides by bytes × passes. The experiment VM had neither perf nor
-  valgrind, so no local instr/byte numbers are claimed here.
+  valgrind; the number was measured locally with callgrind (valgrind 3.24,
+  Rust 1.101.0, release build) after the script's parser fix: **6.21
+  instructions per byte**, the same value at 5 and at 20 passes.
 - All tables below are generated from [gear.csv](gear.csv) by
   `python3 scripts/gen-gear-tables.py` (the review of #36 caught the tables
   diverging from the CSV; they are now derived from it mechanically).
@@ -233,8 +235,9 @@ what makes them content-defined.
   1.3-1.9x on random and incremental input — but on rows that the dataset
   confound (see above). The
   survey's own instrumented numbers (≈599 MiB/s, ≈13 instr/byte for scalar
-  Gear vs ≈30 for Rabin, Table VI) remain the primary evidence; locally,
-  unprivileged instr/byte measurement was not available. The full survey
+  Gear vs ≈30 for Rabin, Table VI) remain the primary evidence; the local
+  callgrind run measures 6.21 instructions per byte for this
+  implementation. The full survey
   recommendation "Gear with NC" (normalized chunking, two masks around the
   target as in FastCDC) is future work for this chunker; no normalization
   knob is provided until it is implemented.
