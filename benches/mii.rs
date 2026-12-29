@@ -1,3 +1,14 @@
+//! Criterion benchmarks for [`MiiChunker`] and baseline CDC algorithms.
+//!
+//! - **Dataset:** Deterministic `2 MiB` SplitMix64 pseudo-random payload generated in memory.
+//! - **Cold setup:** Both `chunk_data` and `fs_write` use `BatchSize::PerIteration` with a fresh
+//!   chunker instance per iteration so stateful chunkers (`QuickCDC`) do not gain artificial
+//!   cross-iteration duplicate-jump cache hits on the same buffer.
+//! - **Empirical chunk sizes under shared `2/8/32 KiB` `SizeParams`:** Actual mean chunk sizes
+//!   differ across implementations on uniform random bytes: `MiiDefault` ~8 KiB (`h = 7`),
+//!   `Fast`/`Quick` ~9–10 KiB, `Rabin` ~15 KiB (`cdc-chunkers::rabin` uses a fixed internal mask),
+//!   and `Seq` ~4.9 KiB (driven by `min = 2 KiB` + default `seq_length`).
+
 use std::collections::HashMap;
 
 use cdc_chunkers::SizeParams;
@@ -101,7 +112,7 @@ fn bench_chunk_only(payload: &[u8], group: &mut BenchmarkGroup<WallTime>, algori
                 },
                 |(chunker, empty)| {
                     let mut guard = chunker.lock().unwrap();
-                    let chunks = guard.chunk_data(payload, empty);
+                    let chunks = guard.chunk_data(std::hint::black_box(payload), empty);
                     std::hint::black_box(chunks);
                 },
                 BatchSize::PerIteration,
@@ -152,8 +163,9 @@ pub fn bench(c: &mut Criterion) {
     direct_group.bench_function("MiiChunker_default_direct", |b| {
         let mut chunker = MiiChunker::default();
         b.iter(|| {
-            let cap = chunker.estimate_chunk_count(&payload);
-            let chunks = chunker.chunk_data(&payload, Vec::with_capacity(cap));
+            let data = std::hint::black_box(payload.as_slice());
+            let cap = chunker.estimate_chunk_count(data);
+            let chunks = chunker.chunk_data(data, Vec::with_capacity(cap));
             std::hint::black_box(chunks);
         })
     });
