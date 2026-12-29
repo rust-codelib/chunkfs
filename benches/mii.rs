@@ -4,7 +4,9 @@ use cdc_chunkers::SizeParams;
 use criterion::measurement::WallTime;
 use criterion::{BatchSize, BenchmarkGroup, BenchmarkId, Criterion, Throughput};
 
-use chunkfs::chunkers::{FastChunker, MiiChunker, RabinChunker, SeqChunker};
+use chunkfs::chunkers::{
+    FastChunker, MiiChunker, QuickCdcConfig, QuickChunker, RabinChunker, SeqChunker,
+};
 use chunkfs::hashers::Sha256Hasher;
 use chunkfs::{create_cdc_filesystem, Chunker, ChunkerRef, KB, MB};
 
@@ -18,6 +20,7 @@ enum Algorithm {
     MiiDefault,
     Rabin,
     Fast,
+    Quick,
     Seq,
 }
 
@@ -28,6 +31,7 @@ fn algorithms() -> Vec<Algorithm> {
         Algorithm::MiiDefault,
         Algorithm::Rabin,
         Algorithm::Fast,
+        Algorithm::Quick,
         Algorithm::Seq,
     ]
 }
@@ -51,7 +55,7 @@ fn make_chunker(algorithm: Algorithm) -> ChunkerRef {
         Algorithm::MiiH7 => MiiChunker::with_interval_len(
             SizeParams {
                 min: 0,
-                avg: 5480,
+                avg: 5482,
                 max: 32 * KB,
             },
             7,
@@ -60,6 +64,9 @@ fn make_chunker(algorithm: Algorithm) -> ChunkerRef {
         Algorithm::MiiDefault => MiiChunker::new(matched).into(),
         Algorithm::Rabin => RabinChunker::new(matched).into(),
         Algorithm::Fast => FastChunker::new(matched).into(),
+        Algorithm::Quick => QuickChunker::new(QuickCdcConfig::new(matched))
+            .expect("valid QuickCDC config")
+            .into(),
         Algorithm::Seq => SeqChunker::new(
             chunkfs::chunkers::seq::OperationMode::Increasing,
             matched,
@@ -83,21 +90,21 @@ fn generate_payload(size: usize) -> Vec<u8> {
 }
 
 fn bench_chunk_only(payload: &[u8], group: &mut BenchmarkGroup<WallTime>, algorithm: Algorithm) {
-    let chunker = make_chunker(algorithm);
     group.bench_function(
         BenchmarkId::new("chunk_data", format!("{algorithm:?}")),
         |b| {
             b.iter_batched(
                 || {
+                    let chunker = make_chunker(algorithm);
                     let cap = chunker.lock().unwrap().estimate_chunk_count(payload);
-                    Vec::with_capacity(cap)
+                    (chunker, Vec::with_capacity(cap))
                 },
-                |empty| {
+                |(chunker, empty)| {
                     let mut guard = chunker.lock().unwrap();
                     let chunks = guard.chunk_data(payload, empty);
                     std::hint::black_box(chunks);
                 },
-                BatchSize::SmallInput,
+                BatchSize::PerIteration,
             )
         },
     );

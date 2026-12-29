@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use cdc_chunkers::SizeParams;
 use chunkfs::chunkers::seq::{Config as SeqConfig, OperationMode};
-use chunkfs::chunkers::{FastChunker, MiiChunker, RabinChunker, SeqChunker};
+use chunkfs::chunkers::{
+    FastChunker, MiiChunker, QuickCdcConfig, QuickChunker, RabinChunker, SeqChunker,
+};
 use chunkfs::hashers::Sha256Hasher;
 use chunkfs::{Chunk, ChunkerRef, Hasher, KB, MB};
 
@@ -225,7 +227,7 @@ fn chunker_specs() -> Vec<ChunkerSpec> {
         MiiChunker::with_interval_len(
             SizeParams {
                 min: 0,
-                avg: 5481,
+                avg: 5482,
                 max: 32 * KB,
             },
             7,
@@ -260,6 +262,16 @@ fn chunker_specs() -> Vec<ChunkerSpec> {
             avg: 8 * KB,
             max: 32 * KB,
         })
+        .into()
+    }
+
+    fn quick_matched() -> ChunkerRef {
+        QuickChunker::new(QuickCdcConfig::new(SizeParams {
+            min: 2 * KB,
+            avg: 8 * KB,
+            max: 32 * KB,
+        }))
+        .expect("valid QuickCDC config")
         .into()
     }
 
@@ -299,6 +311,11 @@ fn chunker_specs() -> Vec<ChunkerSpec> {
             factory: fast_matched,
         },
         ChunkerSpec {
+            name: "QuickCDC",
+            family: "BSW",
+            factory: quick_matched,
+        },
+        ChunkerSpec {
             name: "SeqCDC-cal",
             family: "Extrema",
             factory: seq_matched,
@@ -306,19 +323,28 @@ fn chunker_specs() -> Vec<ChunkerSpec> {
     ]
 }
 
-fn chunk_once(chunker: &ChunkerRef, data: &[u8]) -> (Vec<Chunk>, f64) {
-    let mut guard = chunker.lock().unwrap();
-    let cap = guard.estimate_chunk_count(data);
-    let chunks = guard.chunk_data(data, Vec::with_capacity(cap));
+fn chunk_once(spec: &ChunkerSpec, data: &[u8]) -> (Vec<Chunk>, f64) {
+    let chunker = (spec.factory)();
+    let cap = chunker.lock().unwrap().estimate_chunk_count(data);
+    let chunks = chunker
+        .lock()
+        .unwrap()
+        .chunk_data(data, Vec::with_capacity(cap));
 
-    let start = Instant::now();
+    // Measure cold single-pass chunking throughput (excluding factory & Vec allocation)
+    // so stateful chunkers like QuickCDC do not benefit from cross-repeat cache hits.
+    let mut total_secs = 0.0_f64;
     for _ in 0..THROUGHPUT_REPEATS {
-        let out = guard.chunk_data(data, Vec::with_capacity(cap));
+        let fresh = (spec.factory)();
+        let mut guard = fresh.lock().unwrap();
+        let empty = Vec::with_capacity(cap);
+        let start = Instant::now();
+        let out = guard.chunk_data(data, empty);
+        total_secs += start.elapsed().as_secs_f64();
         std::hint::black_box(out);
     }
-    let elapsed = start.elapsed().as_secs_f64();
     let total_mib = (data.len() * THROUGHPUT_REPEATS) as f64 / MB as f64;
-    let throughput_mbs = total_mib / elapsed.max(1e-9);
+    let throughput_mbs = total_mib / total_secs.max(1e-9);
     (chunks, throughput_mbs)
 }
 
@@ -447,13 +473,12 @@ fn run_regime(
     rows: &mut Vec<Row>,
 ) {
     for spec in specs {
-        let chunker = (spec.factory)();
-        let (v0_chunks, _) = chunk_once(&chunker, v0);
+        let (v0_chunks, _) = chunk_once(spec, v0);
         let mut prev_hashes = chunk_hashes(v0, &v0_chunks, hasher);
         let mut prev_bounds = interior_boundaries(&v0_chunks, v0.len());
 
         for (step, next_data) in steps {
-            let (next_chunks, throughput_mbs) = chunk_once(&chunker, next_data);
+            let (next_chunks, throughput_mbs) = chunk_once(spec, next_data);
             let (avg_chunk_size, chunk_size_sd) = chunk_stats(&next_chunks);
             let next_bounds = interior_boundaries(&next_chunks, next_data.len());
             let (boundary_recall, boundary_jaccard) =

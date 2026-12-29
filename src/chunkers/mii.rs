@@ -6,9 +6,18 @@ use crate::{Chunk, Chunker, KB};
 
 /// State machine tracking a Minimal Incremental Interval (MII) over a byte stream.
 ///
-/// According to Zhang et al. (2019), an incremental interval is a contiguous
-/// sequence of bytes in strictly increasing order (`B[i-h+1] < ... < B[i]`).
-/// When the run length reaches `threshold` (`h`), a cut-point is signaled.
+/// According to Zhang et al. (2019, DOI `10.1109/access.2019.2926195`) and the survey
+/// `arXiv:2409.06066v3` (Sec. IV-D, Eq. (2), Table XI), an incremental interval of length `h`
+/// (denoted `w` in the survey) is a contiguous run of `h` bytes in strictly increasing order:
+/// `B[i-h+1] < B[i-h+2] < ... < B[i]` (i.e., `h - 1` consecutive strict increases `B[k] > B[k-1]`).
+/// When the run length reaches `threshold` (`h`), a cut-point is signaled right after byte `B[i]`
+/// (making `B[i]` the inclusive last byte of the chunk).
+///
+/// Note on notation in `arXiv:2409.06066v3`: Appendix A Algorithm 4 initializes a transition
+/// counter `c <- 0` and checks `c == w` (which counts `w` transitions = `w + 1` bytes), whereas
+/// Sec. IV-D Eq. (2) and Table XI (`w = 6 -> 770 B / 887 B RAND`, `w = 7 -> 5482 B / 6238 B RAND`)
+/// count `w` bytes (`w - 1` transitions). This implementation follows Sec. IV-D Eq. (2) and
+/// Table XI so `h = 6` and `h = 7` reproduce the survey's published RAND chunk-size distributions.
 pub mod state_machine {
     /// Internal state of the MII interval detector.
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -143,18 +152,22 @@ pub fn strictly_increasing_probability(h: usize) -> f64 {
     p
 }
 
-/// Unbounded expected chunk size `μ_raw(h)` on i.i.d. uniform bytes from arXiv:2409.06066:
+/// Unbounded expected chunk size `μ_eq2(h)` on i.i.d. uniform bytes from
+/// `arXiv:2409.06066v3` Sec. IV-D Equation (2):
 ///
-/// `μ_raw(h) ≈ 256^h / C(256, h) + (h - 1)`
+/// `μ(h) = (C(256, h) / 256^h)^(-1) + h`
 ///
-/// For `h = 5, 6, 7, 8`, this yields approximately `129`, `769`, `5481`, and `45036` bytes.
+/// For `h = 5, 6, 7, 8`, Equation (2) yields approximately `130`, `770`, `5482`, and `45037` bytes.
+/// As noted in `arXiv:2409.06066v3` Sec. IV-D & Table XI, Equation (2) under-predicts empirical
+/// uniform-random (`RAND`) chunk sizes by ~13–15% (`887 B` vs `770 B` at `h = 6`, `6238 B` vs
+/// `5482 B` at `h = 7`) because overlapping windows have dependent non-match probabilities.
 pub fn raw_expected_chunk_size(h: usize) -> f64 {
     let h = h.max(1);
     let p = strictly_increasing_probability(h);
     if p <= 0.0 {
         f64::INFINITY
     } else {
-        1.0 / p + (h - 1) as f64
+        1.0 / p + h as f64
     }
 }
 
@@ -217,13 +230,21 @@ fn normalize_bounds(sizes: SizeParams) -> (usize, usize) {
 /// finding incremental data in data synchronization", IEEE Access, vol. 7, pp. 86932–86945,
 /// 2019 (DOI `10.1109/access.2019.2926195`), and survey `arXiv:2409.06066`.
 ///
+/// # Degenerate Inputs
+/// - **All-identical bytes** (e.g., all-zero buffer): `B[i] > B[i-1]` never holds, so no MII
+///   cut-point triggers and the stream is partitioned deterministically at `max` (plus tail).
+/// - **Strictly ascending bytes** (e.g., `0, 1, 2, ...`): every byte extends the run, so cuts
+///   occur immediately at `max(min, h)` (capped by `max`).
+///
 /// # Bounds & Normalization
 /// - `sizes.max` is normalized to `sizes.max.max(sizes.min).max(1)` so `min <= max` and
 ///   `max >= 1` always hold (preventing zero-length chunks or infinite loops).
 /// - `threshold` (`h`) is clamped to `>= 1`.
-/// - Scanning starts at `offset + min.saturating_sub(h)` so a strictly increasing run of
-///   length `h` ending at `min` can trigger right at `min` without shifting the effective
+/// - Scanning starts at `offset.saturating_add(min.saturating_sub(h))` so a strictly increasing
+///   run of length `h` ending at `min` can trigger right at `min` without shifting the effective
 ///   minimum chunk size to `min + h`.
+/// - For `h = 6` (`min = 0`), empirical uniform-random mean is `~887 B`; for `h = 7`, `~6238 B`
+///   (matching `arXiv:2409.06066v3` Table XI).
 pub struct MiiChunker {
     sizes: SizeParams,
     min: usize,
@@ -338,7 +359,7 @@ mod tests {
     use super::state_machine::{IntervalEvent, IntervalState, IntervalStateMachine};
     use super::{derive_threshold, predicted_mean_chunk_size, raw_expected_chunk_size, MiiChunker};
     use crate::hashers::Sha256Hasher;
-    use crate::{create_cdc_filesystem, Chunker, MB};
+    use crate::{create_cdc_filesystem, Chunk, Chunker, MB, SEG_SIZE};
 
     #[test]
     fn state_machine_transitions_and_reset() {
@@ -412,15 +433,17 @@ mod tests {
 
     #[test]
     fn expected_mean_formula_matches_literature_orders() {
+        // arXiv:2409.06066v3 Sec. IV-D Eq. (2) & Table XI:
+        // mu(w) = (C(256, w) / 256^w)^(-1) + w -> ~130, 770, 5482, 45037 B for w = 5..=8.
         let mu5 = raw_expected_chunk_size(5);
         let mu6 = raw_expected_chunk_size(6);
         let mu7 = raw_expected_chunk_size(7);
         let mu8 = raw_expected_chunk_size(8);
 
-        assert!((mu5 - 129.0).abs() < 2.0, "mu5 = {mu5}");
-        assert!((mu6 - 769.0).abs() < 2.0, "mu6 = {mu6}");
-        assert!((mu7 - 5483.0).abs() < 3.0, "mu7 = {mu7}");
-        assert!((mu8 - 45036.0).abs() < 5.0, "mu8 = {mu8}");
+        assert_eq!(mu5.round() as usize, 130, "mu5 = {mu5}");
+        assert_eq!(mu6.round() as usize, 770, "mu6 = {mu6}");
+        assert_eq!(mu7.round() as usize, 5482, "mu7 = {mu7}");
+        assert_eq!(mu8.round() as usize, 45037, "mu8 = {mu8}");
 
         let p_mean = predicted_mean_chunk_size(7, 2048, 32768);
         assert!(p_mean > 6500.0 && p_mean < 8500.0, "p_mean = {p_mean}");
@@ -440,6 +463,78 @@ mod tests {
                 max: 65536
             }),
             6
+        );
+    }
+
+    #[test]
+    fn strict_inequality_and_inclusive_boundary_and_warmup_mutations() {
+        // Mutation check (`>` vs `>=`): equal bytes `[2, 2]` MUST reset the run.
+        // With h = 5, `>=` would cut at 0..5 ([1, 2, 2, 3, 4]), whereas strict `>`
+        // resets at index 2 and only reaches run_len = 5 at [2, 3, 4, 5, 6] -> 0..7.
+        let flat_step = vec![1, 2, 2, 3, 4, 5, 6, 0, 0];
+        let mut strict_chunker = MiiChunker::with_interval_len(
+            SizeParams {
+                min: 0,
+                avg: 8,
+                max: 64,
+            },
+            5,
+        );
+        let strict_chunks = strict_chunker.chunk_data(&flat_step, Vec::new());
+        assert_eq!(strict_chunks.len(), 2);
+        assert_eq!(strict_chunks[0].range(), 0..7);
+        assert_eq!(strict_chunks[1].range(), 7..9);
+
+        // All-identical (all-zero) degenerate input: `>` never triggers -> deterministic `max` cuts.
+        let zeros = vec![0u8; 250];
+        let mut max_chunker = MiiChunker::with_interval_len(
+            SizeParams {
+                min: 16,
+                avg: 32,
+                max: 64,
+            },
+            4,
+        );
+        let zero_chunks = max_chunker.chunk_data(&zeros, Vec::new());
+        assert_eq!(
+            zero_chunks.iter().map(Chunk::length).collect::<Vec<_>>(),
+            vec![64, 64, 64, 58]
+        );
+
+        // Inclusive boundary byte: trigger byte (30 at index 3) must be the LAST byte of chunk 0.
+        let inc_bound = vec![50, 10, 20, 30, 5, 4];
+        let mut h3 = MiiChunker::with_interval_len(
+            SizeParams {
+                min: 0,
+                avg: 8,
+                max: 20,
+            },
+            3,
+        );
+        let b_chunks = h3.chunk_data(&inc_bound, Vec::new());
+        assert_eq!(b_chunks.len(), 2);
+        assert_eq!(b_chunks[0].range(), 0..4);
+        assert_eq!(b_chunks[1].range(), 4..6);
+
+        // Warmup off-by-1 checks for min = 6, h = 3 (warmup starts at offset + 3).
+        let mut min6 = MiiChunker::with_interval_len(
+            SizeParams {
+                min: 6,
+                avg: 10,
+                max: 20,
+            },
+            3,
+        );
+        // Increasing run [10, 20, 30] ends at index 4 (len = 5 < min = 6) -> must NOT cut.
+        let before_min = vec![99, 98, 10, 20, 30, 5, 4, 3, 2, 1];
+        let before_chunks = min6.chunk_data(&before_min, Vec::new());
+        assert_eq!(before_chunks, vec![Chunk::new(0, 10)]);
+
+        // Increasing run [10, 20, 30] at [0, 1, 2] (len = 3 < min = 6) -> must NOT cut.
+        let early_run = vec![10, 20, 30, 99, 98, 97, 5, 4, 3, 2];
+        assert_eq!(
+            min6.chunk_data(&early_run, Vec::new()),
+            vec![Chunk::new(0, 10)]
         );
     }
 
@@ -628,5 +723,127 @@ mod tests {
 
         let ro = fs.open_file_readonly("tiny-mii").unwrap();
         assert_eq!(fs.read_file_complete(&ro).unwrap(), tiny);
+    }
+
+    fn simulate_storage_writer(
+        data: &[u8],
+        chunker: &mut MiiChunker,
+        segment_size: usize,
+    ) -> Vec<Chunk> {
+        let mut emitted = Vec::new();
+        let mut rest = Vec::new();
+        let mut committed = 0usize;
+
+        for segment in data.chunks(segment_size) {
+            let mut buffer = rest;
+            buffer.extend_from_slice(segment);
+            let cap = chunker.estimate_chunk_count(&buffer);
+            let mut chunks = chunker.chunk_data(&buffer, Vec::with_capacity(cap));
+            assert!(
+                !chunks.is_empty(),
+                "non-empty buffer must never return empty chunks (StorageWriter invariant)"
+            );
+            let tail = chunks.pop().unwrap();
+            for c in chunks {
+                emitted.push(Chunk::new(committed + c.offset(), c.length()));
+            }
+            committed += tail.offset();
+            rest = buffer[tail.range()].to_vec();
+        }
+
+        if !rest.is_empty() {
+            emitted.push(Chunk::new(committed, rest.len()));
+        }
+        emitted
+    }
+
+    fn deterministic_random(len: usize, mut state: u64) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            out.push(((z ^ (z >> 31)) >> 56) as u8);
+        }
+        out
+    }
+
+    #[test]
+    fn segmented_storage_writer_matches_whole_buffer_exact_boundaries() {
+        // > 2.5 MiB random payload crossing multiple 1 MiB SEG_SIZE segments.
+        let large_random = deterministic_random(2 * MB + 512 * 1024 + 137, 0x2026_0019);
+        let mut chunker = MiiChunker::default();
+        let whole_large = chunker.chunk_data(&large_random, Vec::new());
+        for seg_size in [SEG_SIZE, 65_537, 4096] {
+            let segmented = simulate_storage_writer(&large_random, &mut chunker, seg_size);
+            assert_eq!(
+                segmented, whole_large,
+                "exact boundary mismatch on large random payload for segment_size={seg_size}"
+            );
+        }
+
+        // Degenerate and patterned payloads across tiny prime segment sizes.
+        let small_payloads = [
+            deterministic_random(32_768, 0x1234_5678),
+            vec![0u8; 32_768],
+            (0..32_768).map(|i| (i % 256) as u8).collect::<Vec<_>>(),
+            deterministic_random(257, 0xabcd).repeat(100),
+        ];
+        let mut small_chunker = MiiChunker::with_interval_len(
+            SizeParams {
+                min: 64,
+                avg: 512,
+                max: 2048,
+            },
+            5,
+        );
+        for (idx, payload) in small_payloads.iter().enumerate() {
+            let whole = small_chunker.chunk_data(payload, Vec::new());
+            for seg_size in [1, 17, 64, 127, 1024, 4096] {
+                let segmented = simulate_storage_writer(payload, &mut small_chunker, seg_size);
+                assert_eq!(
+                    segmented, whole,
+                    "exact boundary mismatch on payload #{idx} for segment_size={seg_size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empirical_rand_means_match_arxiv_table_xi() {
+        // arXiv:2409.06066v3 Table XI RAND empirical means:
+        // w = 6 -> 887 B (SD ~882 B); w = 7 -> 6238 B (SD ~6228 B).
+        let rand_buf = deterministic_random(512 * 1024, 0x517c_c1b7_2722_0a95);
+
+        let mut mii_h6 = MiiChunker::with_interval_len(
+            SizeParams {
+                min: 0,
+                avg: 770,
+                max: usize::MAX,
+            },
+            6,
+        );
+        let c6 = mii_h6.chunk_data(&rand_buf, Vec::new());
+        let mean6 = rand_buf.len() as f64 / c6.len() as f64;
+        assert!(
+            (750.0..=1050.0).contains(&mean6),
+            "h=6 RAND mean {mean6:.1} B out of Table XI (~887 B) range"
+        );
+
+        let mut mii_h7 = MiiChunker::with_interval_len(
+            SizeParams {
+                min: 0,
+                avg: 5482,
+                max: usize::MAX,
+            },
+            7,
+        );
+        let c7 = mii_h7.chunk_data(&rand_buf, Vec::new());
+        let mean7 = rand_buf.len() as f64 / c7.len() as f64;
+        assert!(
+            (4800.0..=7800.0).contains(&mean7),
+            "h=7 RAND mean {mean7:.1} B out of Table XI (~6238 B) range"
+        );
     }
 }
