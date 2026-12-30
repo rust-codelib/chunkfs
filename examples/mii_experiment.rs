@@ -252,7 +252,7 @@ struct Row {
     affected_chunks_count: usize,
     affected_bytes: usize,
     change_amplification: f64,
-    affected_chunks_per_edit: f64,
+    affected_bytes_over_avg: f64,
 }
 
 struct RegimeConfig {
@@ -319,7 +319,7 @@ fn run_regime(cfg: &RegimeConfig, specs: &[ChunkerSpec], rows: &mut Vec<Row>) ->
                 "affected_bytes mismatch with chunkfs::bench::incremental::measure"
             );
 
-            let affected_chunks_per_edit = if next_run.avg_chunk_size > 0.0 {
+            let affected_bytes_over_avg = if next_run.avg_chunk_size > 0.0 {
                 t.affected_bytes as f64 / next_run.avg_chunk_size
             } else {
                 0.0
@@ -343,7 +343,7 @@ fn run_regime(cfg: &RegimeConfig, specs: &[ChunkerSpec], rows: &mut Vec<Row>) ->
                 affected_chunks_count,
                 affected_bytes: t.affected_bytes,
                 change_amplification: t.change_amplification.unwrap_or(0.0),
-                affected_chunks_per_edit,
+                affected_bytes_over_avg,
             });
         }
     }
@@ -390,12 +390,12 @@ fn main() -> io::Result<()> {
     let mut writer = BufWriter::new(File::create(out_path)?);
     writeln!(
         writer,
-        "regime,algorithm,family,transition,edit_kind,edit_count,edited_bytes,chunk_count,avg_chunk_size,chunk_size_sd,throughput_mbs,boundary_match_absolute,boundary_match_adjusted,boundary_jaccard,affected_chunks_count,affected_bytes,change_amplification,affected_chunks_per_edit"
+        "regime,algorithm,family,transition,edit_kind,edit_count,edited_bytes,chunk_count,avg_chunk_size,chunk_size_sd,throughput_mbs,boundary_match_absolute,boundary_match_adjusted,boundary_jaccard,affected_chunks_count,affected_bytes,change_amplification,affected_bytes_over_avg"
     )?;
     for r in &rows {
         writeln!(
             writer,
-            "{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.6},{:.6},{:.6},{},{},{:.2},{:.4}",
+            "{},{},{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{},{},{:.4},{:.4}",
             r.regime,
             r.algorithm,
             r.family,
@@ -413,7 +413,7 @@ fn main() -> io::Result<()> {
             r.affected_chunks_count,
             r.affected_bytes,
             r.change_amplification,
-            r.affected_chunks_per_edit,
+            r.affected_bytes_over_avg,
         )?;
     }
     writer.flush()?;
@@ -455,7 +455,7 @@ fn main() -> io::Result<()> {
                 mean(|r| r.affected_chunks_count as f64),
                 mean(|r| r.affected_bytes as f64),
                 mean(|r| r.change_amplification),
-                mean(|r| r.affected_chunks_per_edit),
+                mean(|r| r.affected_bytes_over_avg),
             );
         }
     }

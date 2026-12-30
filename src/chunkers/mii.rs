@@ -160,6 +160,7 @@ impl std::error::Error for MiiConfigError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MiiConfig {
+    /// Validated chunk size bounds (`0 < min <= avg <= max`).
     pub sizes: ChunkerConfig,
     /// Minimal incremental interval length `h` in bytes (`1..=256`).
     pub threshold: usize,
@@ -199,7 +200,7 @@ impl MiiConfig {
 impl Default for MiiConfig {
     fn default() -> Self {
         // With min = 2 KiB, avg = 8 KiB, max = 32 KiB, derive_threshold selects h = 7
-        // (predicted mean ≈ 7.5 KiB on uniform random bytes).
+        // (predicted mean ≈ 7.33 KiB (7501.7 B) on uniform random bytes).
         let sizes = ChunkerConfig::new(2 * KB, 8 * KB, 32 * KB).expect("default sizes are ordered");
         Self::new(sizes)
     }
@@ -264,8 +265,11 @@ pub fn predicted_mean_chunk_size(h: usize, sizes: ChunkerConfig) -> f64 {
         return base as f64;
     }
 
-    let expected_extra = (1.0 - p) * (1.0 - (1.0 - p).powf(span as f64)) / p;
-    base as f64 + expected_extra
+    // Compute `1 - (1 - p)^span = -expm1(span * ln_1p(-p))` to avoid
+    // catastrophic cancellation when `p` is tiny (e.g. `h >= 16`).
+    let exponent = (span as f64) * (-p).ln_1p();
+    let expected_extra = (1.0 - p) * (-exponent.exp_m1()) / p;
+    (base as f64 + expected_extra).clamp(base as f64, max as f64)
 }
 
 /// Derives the minimal incremental interval length `h` whose predicted mean chunk size
@@ -273,9 +277,9 @@ pub fn predicted_mean_chunk_size(h: usize, sizes: ChunkerConfig) -> f64 {
 pub fn derive_threshold(sizes: ChunkerConfig) -> usize {
     let target = sizes.avg() as f64;
 
-    let mut best_h = 2;
-    let mut best_err = f64::INFINITY;
-    for h in 1..=MAX_DERIVED_THRESHOLD {
+    let mut best_h = 1;
+    let mut best_err = (predicted_mean_chunk_size(1, sizes) - target).abs();
+    for h in 2..=MAX_DERIVED_THRESHOLD {
         let predicted = predicted_mean_chunk_size(h, sizes);
         let err = (predicted - target).abs();
         if err < best_err {
@@ -425,10 +429,10 @@ mod tests {
     use super::state_machine::{IntervalEvent, IntervalState, IntervalStateMachine};
     use super::{
         derive_threshold, predicted_mean_chunk_size, raw_expected_chunk_size, ChunkerConfig,
-        MiiChunker, MiiConfig,
+        MiiChunker, MiiConfig, MAX_INTERVAL_THRESHOLD,
     };
     use crate::hashers::Sha256Hasher;
-    use crate::{create_cdc_filesystem, Chunk, Chunker, MB, SEG_SIZE};
+    use crate::{create_cdc_filesystem, Chunk, Chunker, KB, MB, SEG_SIZE};
 
     fn sizes(min: usize, avg: usize, max: usize) -> ChunkerConfig {
         ChunkerConfig::new(min, avg, max).expect("test sizes are valid")
@@ -874,5 +878,45 @@ mod tests {
             (4800.0..=7800.0).contains(&mean7),
             "h=7 RAND mean {mean7:.1} B out of Table XI (~6238 B) range"
         );
+    }
+
+    #[test]
+    fn predicted_mean_is_bounded_and_monotone_for_all_thresholds() {
+        let configs = [
+            sizes(2 * KB, 8 * KB, 32 * KB),
+            sizes(1, 770, 16 * KB),
+            sizes(1, 8 * KB, usize::MAX),
+            sizes(128, 128, 128),
+        ];
+
+        for cfg in configs {
+            let min_f = cfg.min() as f64;
+            let max_f = cfg.max() as f64;
+            let mut prev = 0.0_f64;
+            for h in 1..=MAX_INTERVAL_THRESHOLD {
+                let pred = predicted_mean_chunk_size(h, cfg);
+                assert!(
+                    pred.is_finite() && (min_f..=max_f).contains(&pred),
+                    "predicted_mean_chunk_size({h}, {cfg:?}) = {pred} out of [{min_f}, {max_f}]"
+                );
+                assert!(
+                    pred >= prev * (1.0 - 1e-12),
+                    "non-monotone at h={h} for {cfg:?}: {prev} -> {pred}"
+                );
+                prev = pred;
+            }
+        }
+
+        // Regression check for catastrophic cancellation at large thresholds (h >= 16):
+        // previously `1.0 - (1.0 - p).powf(span)` overflowed max at h=16,18 and collapsed
+        // to `min` (2048.0) for h=19..=180.
+        let default_cfg = sizes(2 * KB, 8 * KB, 32 * KB);
+        for h in [16, 18, 19, 50, 180, 256] {
+            let pred = predicted_mean_chunk_size(h, default_cfg);
+            assert!(
+                (32_700.0..=32_768.0).contains(&pred),
+                "expected predicted_mean_chunk_size({h}, default) near max=32768, got {pred}"
+            );
+        }
     }
 }

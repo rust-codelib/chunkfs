@@ -4,7 +4,7 @@
 //! - **Cold setup:** Both `chunk_data` and `fs_write` use `BatchSize::PerIteration` with a fresh
 //!   chunker instance per iteration so stateful chunkers (`QuickCDC`) do not gain artificial
 //!   cross-iteration duplicate-jump cache hits on the same buffer.
-//! - **Empirical chunk sizes under shared `2/8/32 KiB` `SizeParams`:** Actual mean chunk sizes
+//! - **Empirical chunk sizes under shared `2/8/32 KiB` `ChunkerConfig`:** Actual mean chunk sizes
 //!   differ across implementations on uniform random bytes: `MiiDefault` ~8 KiB (`h = 7`),
 //!   `Fast`/`Quick` ~9–10 KiB, `Rabin` ~15 KiB (`cdc-chunkers::rabin` uses a fixed internal mask),
 //!   and `Seq` ~4.9 KiB (driven by `min = 2 KiB` + default `seq_length`).
@@ -124,7 +124,8 @@ fn bench_fs_write(payload: &[u8], group: &mut BenchmarkGroup<WallTime>, algorith
                     (fs, handle)
                 },
                 |(mut fs, mut handle)| {
-                    fs.write_to_file(&mut handle, payload).unwrap();
+                    fs.write_to_file(&mut handle, std::hint::black_box(payload))
+                        .unwrap();
                     fs.close_file(handle).unwrap();
                 },
                 BatchSize::PerIteration,
