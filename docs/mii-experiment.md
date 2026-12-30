@@ -32,10 +32,11 @@ $$\mu(h) = \left(\frac{\binom{256}{h}}{256^h}\right)^{-1} + h, \qquad P(h) = \fr
 - `SeqCDC-cal` (`Increasing`, `min = 5 KiB, avg = 8 KiB, max = 32 KiB`; `min` откалиброван до `5 KiB`, чтобы эмпирический `Avg ≈ 7.8 KiB` совпадал с `MII-bounded-h7`).
 
 **Метрики:**
-1. **`BndAbs` / `BndAdj`** — канонические метрики `chunkfs::bench::incremental::Transition` (`boundary_match_absolute` и `boundary_match_adjusted`: полнота границ вне удалённых/заменённых интервалов с учётом сдвига `net_delta`; по правилам `src/bench/incremental.rs:80-101` правая граница правки `edit.offset + edit.removed` включается и отображается за вставку).
-2. **`BndJac`** — дополнительный симметричный индекс Жаккара для границ строго вне `[edit.offset, edit.offset + edit.removed]` (исключает оба конца правки и штрафует как потерю старых границ, так и появление лишних новых границ за пределами правки).
-3. **`AffBytes` / `ChgAmp`** — канонические `affected_bytes` (суммарный размер чанков `v(i+1)` с новым содержимым) и `change_amplification = affected_bytes / edited_bytes` из `incremental::measure`, плюс точное число затронутых чанков **`AffCnt`** и нормировка **`Aff/Avg = affected_bytes / avg_chunk_size`**.
-4. **`MiB/s` (холодный одиночный проход) и `Avg / SD`** — скорость нарезки и статистика размеров чанков, плюс `criterion` (`benches/mii.rs`).
+1. **`BndAbs`** — каноническая `boundary_match_absolute` из `chunkfs::bench::incremental::Transition` (`src/bench/incremental.rs:69-70`): доля **всех** старых внутренних границ, совпавших на неизменных байтовых смещениях в `v(i+1)` (показывает масштаб сдвига потока).
+2. **`BndAdj`** — каноническая `boundary_match_adjusted` из `Transition` (`src/bench/incremental.rs:73-74, 79-101`): доля старых внутренних границ вне строго внутренних точек удалённых/заменённых интервалов (с сохранением обоих концов `edit.offset` и `edit.offset + edit.removed`), найденных в `v(i+1)` с учётом сдвига `net_delta`.
+3. **`BndJac`** — дополнительный симметричный индекс Жаккара для границ строго вне `[edit.offset, edit.offset + edit.removed]` (исключает оба конца правки и штрафует как потерю старых границ, так и появление лишних новых границ за пределами правки).
+4. **`AffBytes` / `ChgAmp`** — канонические `affected_bytes` (суммарный размер чанков `v(i+1)` с новым содержимым) и `change_amplification = affected_bytes / edited_bytes` из `incremental::measure`, плюс точное число затронутых чанков **`AffCnt`** и нормировка **`Aff/Avg = affected_bytes / avg_chunk_size`**.
+5. **`MiB/s` (холодный одиночный проход) и `Avg / SD`** — скорость нарезки и статистика размеров чанков, плюс `criterion` (`benches/mii.rs`).
 
 ---
 
