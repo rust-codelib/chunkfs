@@ -88,13 +88,10 @@ where
 
             current += to_process;
 
-            all_spans.push(spans);
+            all_spans.extend(spans);
         }
 
-        let last_span = writer.flush(&mut self.database)?;
-
-        all_spans.push(last_span);
-        all_spans.retain(|span| span.total_length > 0);
+        all_spans.extend(writer.flush(&mut self.database)?);
 
         self.size_written += data.len();
 
@@ -120,17 +117,16 @@ where
                 break;
             }
 
-            let spans = writer.write(&buffer[..n], &mut self.database)?;
-            self.size_written += spans.total_length;
-
-            all_spans.push(spans);
+            if let Some(spans) = writer.write(&buffer[..n], &mut self.database)? {
+                self.size_written += spans.total_length;
+                all_spans.push(spans);
+            }
         }
 
-        let last_span = writer.flush(&mut self.database)?;
-        self.size_written += last_span.total_length;
-
-        all_spans.push(last_span);
-        all_spans.retain(|span| span.total_length > 0);
+        if let Some(last_span) = writer.flush(&mut self.database)? {
+            self.size_written += last_span.total_length;
+            all_spans.push(last_span);
+        }
 
         Ok(all_spans)
     }
@@ -311,15 +307,23 @@ where
     }
 }
 
-/// Writer that conducts operations on [Storage].
-/// Only exists during [FileSystem::write_to_file][crate::FileSystem::write_to_file].
-/// Receives `buffer` from [FileHandle][crate::file_layer::FileHandle] and gives it back after a successful write.
+#[cfg(test)]
+use tests::elapsed;
+
+#[cfg(not(test))]
+fn elapsed(start: Instant) -> Duration {
+    start.elapsed()
+}
+
+/// Stores chunks for one slice or stream, retaining the provisional tail between reads.
+/// Each batch of spans includes all chunking time since the previous batch.
 struct StorageWriter<'handle, Hash>
 where
     Hash: ChunkHash,
 {
     chunker: &'handle ChunkerRef,
     hasher: &'handle mut Box<dyn Hasher<Hash = Hash>>,
+    pending_chunk_time: Duration,
     rest: Vec<u8>,
 }
 
@@ -334,21 +338,19 @@ where
         Self {
             chunker,
             hasher,
+            pending_chunk_time: Duration::ZERO,
             rest: vec![],
         }
     }
 
-    /// Writes 1 MB of data to the [`base`][crate::base::Base] storage after deduplication.
-    ///
-    /// Returns resulting lengths of [chunks][crate::chunker::Chunk] with corresponding hash,
-    /// along with amount of time spent on chunking and hashing.
+    /// Stores complete chunks and returns their spans and timings. If only the
+    /// tail remains, returns `None` and carries the chunking time forward to
+    /// the next batch or [`Self::flush`].
     fn write<K, B: Database<Hash, DataContainer<K>>>(
         &mut self,
         data: &[u8],
         base: &mut B,
-    ) -> io::Result<SpansInfo<Hash>> {
-        //debug_assert!(data.len() == SEG_SIZE); // we assume that all given data segments are 1MB long for now
-
+    ) -> io::Result<Option<SpansInfo<Hash>>> {
         let mut buffer = self.rest.clone();
         buffer.extend_from_slice(data);
 
@@ -356,20 +358,23 @@ where
 
         let start = Instant::now();
         let mut chunks = self.chunker.lock().unwrap().chunk_data(&buffer, empty);
-        let chunk_time = start.elapsed();
+        self.pending_chunk_time += elapsed(start);
+
+        let Some(tail) = chunks.pop() else {
+            return Ok(None);
+        };
+        self.rest = buffer[tail.range()].to_vec();
 
         if chunks.is_empty() {
-            return Ok(SpansInfo::default());
+            return Ok(None);
         }
-
-        self.rest = buffer[chunks.pop().unwrap().range()].to_vec();
 
         let start = Instant::now();
         let hashes = chunks
             .iter()
             .map(|chunk| self.hasher.hash(&buffer[chunk.range()]))
             .collect::<Vec<_>>();
-        let hash_time = start.elapsed();
+        let hash_time = elapsed(start);
 
         let chunks = chunks
             .iter()
@@ -392,37 +397,43 @@ where
         let pairs = hashes.into_iter().zip(converted_chunks).collect(); // we allocate memory for (K, V) pairs, which is not really required
         base.insert_multi(pairs)?;
 
-        Ok(SpansInfo {
+        Ok(Some(SpansInfo {
             spans,
-            measurements: WriteMeasurements::new(chunk_time, hash_time),
+            measurements: WriteMeasurements::new(
+                std::mem::take(&mut self.pending_chunk_time),
+                hash_time,
+            ),
             total_length,
-        })
+        }))
     }
 
-    /// Flushes remaining data to the storage and returns its [`span`][Span] with hashing and chunking times.
+    /// Stores the final tail and reports its hashing time and any pending
+    /// chunking time. Returns `None` if there is no tail.
     fn flush<K, B: Database<Hash, DataContainer<K>>>(
         &mut self,
         base: &mut B,
-    ) -> io::Result<SpansInfo<Hash>> {
-        // is this necessary?
+    ) -> io::Result<Option<SpansInfo<Hash>>> {
         if self.rest.is_empty() {
-            return Ok(SpansInfo::default());
+            return Ok(None);
         }
 
         let remainder = self.rest.to_vec();
         let remainder_length = remainder.len();
         let start = Instant::now();
         let hash = self.hasher.hash(&remainder);
-        let hash_time = start.elapsed();
+        let hash_time = elapsed(start);
 
         base.insert(hash.clone(), DataContainer(Data::Chunk(remainder)))?;
 
         let span = Span::new(hash, remainder_length);
-        Ok(SpansInfo {
+        Ok(Some(SpansInfo {
             spans: vec![span],
-            measurements: WriteMeasurements::new(Duration::default(), hash_time),
+            measurements: WriteMeasurements::new(
+                std::mem::take(&mut self.pending_chunk_time),
+                hash_time,
+            ),
             total_length: remainder_length,
-        })
+        }))
     }
 }
 
@@ -484,7 +495,74 @@ mod tests {
     use crate::hashers::SimpleHasher;
     use crate::system::scrub::DumbScrubber;
     use crate::system::ScrubMeasurements;
+    use crate::WriteMeasurements;
+    use std::cell::Cell;
     use std::collections::HashMap;
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        static TIMINGS_MS: Cell<Option<&'static [u64]>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn elapsed(start: Instant) -> Duration {
+        let Some(times) = TIMINGS_MS.get() else {
+            return start.elapsed();
+        };
+        let (first, rest) = times.split_first().expect("unexpected measurement");
+        TIMINGS_MS.set(Some(rest));
+        Duration::from_millis(*first)
+    }
+
+    #[test]
+    fn short_reads_charge_each_chunking_pass_once() {
+        let mut storage = ChunkStorage::new(
+            HashMap::<Vec<u8>, DataContainer<()>>::new(),
+            SimpleHasher.into(),
+            HashMap::default(),
+        );
+        let chunker = FSChunker::new(3).into();
+        let reader = (&b"a"[..])
+            .chain(&b"b"[..])
+            .chain(&b"c"[..])
+            .chain(&b"d"[..])
+            .chain(&b"e"[..]);
+        // Four passes produce "abc", one more defers "de" until flush.
+        let ms = Duration::from_millis;
+        TIMINGS_MS.set(Some(&[1, 2, 3, 4, 50, 6, 70]));
+        let spans = storage.write_from_stream(reader, &chunker).unwrap();
+        assert_eq!(TIMINGS_MS.take(), Some([].as_slice()));
+        assert_eq!(spans.len(), 2);
+        assert_eq!(
+            spans[0].measurements,
+            WriteMeasurements::new(ms(10), ms(50))
+        );
+        assert_eq!(spans[1].measurements, WriteMeasurements::new(ms(6), ms(70)));
+        let hashes: Vec<_> = spans
+            .into_iter()
+            .flat_map(|info| info.spans)
+            .map(|span| span.hash)
+            .collect();
+        assert_eq!(storage.retrieve(&hashes).unwrap().concat(), b"abcde");
+        assert_eq!(storage.size_written, 5);
+    }
+
+    #[test]
+    fn flush_includes_chunking_time_for_a_single_chunk() {
+        let mut fs = crate::create_cdc_filesystem(HashMap::new(), SimpleHasher);
+        let mut file = fs.create_file("test", FSChunker::default()).unwrap();
+        let ms = Duration::from_millis;
+        TIMINGS_MS.set(Some(&[2, 3]));
+        fs.write_to_file(&mut file, &[]).unwrap();
+        fs.write_from_stream(&mut file, std::io::empty()).unwrap();
+        fs.write_to_file(&mut file, b"tail").unwrap();
+        assert_eq!(TIMINGS_MS.take(), Some([].as_slice()));
+        assert_eq!(fs.read_file_complete(&file).unwrap(), b"tail");
+        assert_eq!(
+            fs.close_file(file).unwrap(),
+            WriteMeasurements::new(ms(2), ms(3))
+        );
+    }
 
     #[test]
     fn hashmap_works_as_cdc_map() {
