@@ -24,6 +24,9 @@ fn bench<C: Chunker>(
     });
 }
 
+/// Compares throughput at equal requested sizes, not at equal actual ones. On this dataset the mean
+/// chunk is about 8 KB for RAM, 10 KB for FastCDC and 18 KB for Rabin, which uses a fixed cut mask
+/// regardless of `avg`.
 fn compare(c: &mut Criterion) {
     let dir = tempfile::tempdir().unwrap();
     let params = SeededParameters::new(dir.path().join("random"), 4 * MB, DatasetKind::Random);

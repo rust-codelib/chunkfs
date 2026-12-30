@@ -62,9 +62,12 @@ Things to know when using it:
 - Every chunk except the last is longer than the window `w = max(avg - 256, avg / 2, min - 1)` (in bytes). With
   sizes of 2/8/64 KiB the shortest chunk is 7937 bytes, not 2048; `min` has an effect only when it is larger
   than the window given by `avg`.
-- The average chunk size is close to `avg` only on random data.
+- The average chunk size is close to `avg` only on random data and only when `avg` is at least 1 KiB. For
+  smaller values it drifts away from `avg`: 458 bytes for `avg = 512` and 283 bytes for `avg = 256`.
 - On low-entropy data the window may contain a large byte that has no match later in the chunk. Such chunks are
   cut at `max`. These boundaries do not depend on the content, so they do not survive a byte shift.
+- On equal bytes every chunk except the last is exactly `w + 1` bytes long. These boundaries do not survive a
+  byte shift either.
 
 ### Chunk sizes
 

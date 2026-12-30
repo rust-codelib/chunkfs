@@ -157,14 +157,24 @@ fn boundaries_match_the_byte_by_byte_reference() {
 }
 
 #[test]
-fn mean_chunk_length_on_random_data_is_close_to_avg() {
+fn mean_chunk_length_on_random_data_matches_the_documented_one() {
     let data = random(8 * 1024 * 1024, 6);
-    for avg in [2048, 4096, 8192] {
+
+    // `window + E[256 / (256 - m)]`, where `m` is the maximum of `window` random bytes. It is close
+    // to `avg` only from 1 KB on.
+    for (avg, expected) in [
+        (256, 283.2),
+        (512, 457.9),
+        (1024, 1017.6),
+        (2048, 2047.9),
+        (4096, 4096.0),
+        (8192, 8192.0),
+    ] {
         let chunks = chunker((avg / 4, avg, avg * 8)).chunk_data(&data, vec![]);
         let (last, full) = chunks.split_last().unwrap();
         let mean = (data.len() - last.length()) as f64 / full.len() as f64;
-        let deviation = (mean / avg as f64 - 1.0).abs();
-        assert!(deviation <= 0.05, "avg={avg}, mean={mean:.1}");
+        let deviation = (mean / expected - 1.0).abs();
+        assert!(deviation <= 0.01, "avg={avg}, mean={mean:.1}");
     }
 }
 

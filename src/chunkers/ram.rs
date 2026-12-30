@@ -16,14 +16,15 @@ const BYTE_VALUES: usize = 256;
 /// Source: R. N. S. Widodo, H. Lim, M. Atiquzzaman, "A new content-defined chunking algorithm for
 /// data deduplication in cloud storage", Future Generation Computer Systems, vol. 71,
 /// pp. 145-156, 2017, DOI 10.1016/j.future.2017.02.013. Algorithm 2 with the chunk size limit that
-/// the paper calls RAML.
+/// the paper calls RAML. The paper sets the limit to four windows, here it is `max`.
 ///
 /// # Window size
 ///
 /// The paper tunes the window by hand. Here it is derived from the sizes as
 /// `max(avg - 256, avg / 2, min - 1)`:
-/// - `avg - 256` gives the target average on random data; arXiv:2409.06066 (section IV-B) proposes
-///   this approximation for the related AE algorithm;
+/// - `avg - 256` gives the target average on random data for `avg` of at least 1 KB;
+///   arXiv:2409.06066 (section IV-B) proposes this approximation for the related AE algorithm and
+///   averages of at least 2 KB;
 /// - `avg / 2` is a rough fallback for `avg < 512`;
 /// - `min - 1` enforces the minimum size, which the paper does not have.
 ///
@@ -31,7 +32,10 @@ const BYTE_VALUES: usize = 256;
 ///
 /// - Every chunk but the last is longer than the window, so `min` has an effect only when it is
 ///   above the window: with sizes of 2/8/64 KB chunks are at least 7937 bytes long.
-/// - The average size is met only on random data.
+/// - The average size is met only on random data and only for `avg` of at least 1 KB. Below that it
+///   drifts away from `avg`: 458 bytes for `avg = 512` and 283 bytes for `avg = 256`.
+/// - On equal bytes the first byte after the window already matches, so every chunk but the last is
+///   exactly `window + 1` bytes long. These cuts do not survive a byte shift.
 /// - On low-entropy data a large byte in the window may have no match later. Such chunks are cut at
 ///   `max` regardless of the content, and these cuts do not survive a byte shift.
 pub struct RamChunker {
@@ -40,8 +44,12 @@ pub struct RamChunker {
 }
 
 impl RamChunker {
+    /// Creates a chunker with the window derived from `sizes`, see [Window size](Self#window-size).
+    ///
+    /// Any [`ChunkerConfig`] is accepted: it guarantees `0 < min <= avg <= max`.
     pub fn new(sizes: ChunkerConfig) -> Self {
-        // Always below `max`, because `min <= avg <= max`.
+        // `0 < min <= avg <= max` keeps `min - 1` from underflowing and every term below `max`, so
+        // `min - 1 <= window <= max - 1` and `window + 1` cannot overflow.
         let window = sizes
             .avg()
             .saturating_sub(BYTE_VALUES)
