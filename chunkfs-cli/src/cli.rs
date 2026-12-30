@@ -1,4 +1,4 @@
-use chunkfs::bench::{CDCFixture, Dataset};
+use chunkfs::bench::{CDCFixture, Dataset, MeasureResult};
 use chunkfs::chunkers::seq::OperationMode;
 use chunkfs::chunkers::{
     seq, ChunkerConfig, FSChunker, FastChunker, LeapChunker, QuickCdcConfig, QuickChunker,
@@ -7,10 +7,12 @@ use chunkfs::chunkers::{
 use chunkfs::hashers::{Sha256Hasher, SimpleHasher};
 use chunkfs::{ChunkHash, ChunkerRef, DataContainer, Hasher, IterableDatabase, KB};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use same_file::Handle;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(ValueEnum, Deserialize, Debug, Copy, Clone)]
 #[serde(rename_all(deserialize = "kebab-case"))]
@@ -49,7 +51,7 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
     };
     let sizes = ChunkerConfig::new(bytes(args.min)?, bytes(args.avg)?, bytes(args.max)?);
     let sizes = sizes.map_err(|error| {
-        let message = format!("invalid chunk sizes: {error}");
+        let message = format!("invalid chunk sizes (in bytes): {error}");
         io::Error::new(io::ErrorKind::InvalidInput, message)
     })?;
     let params = SizeParams::from(sizes);
@@ -58,9 +60,12 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         CliChunker::Super => SuperChunker::new(params).into(),
         CliChunker::Rabin => RabinChunker::new(params).into(),
         CliChunker::Seq => {
-            let mode = args
-                .seq_mode
-                .expect("SeqCDC selected but 'seq-mode' parameter is missing");
+            let mode = args.seq_mode.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "SeqCDC requires 'seq-mode' set to 'increasing' or 'decreasing'",
+                )
+            })?;
             SeqChunker::new(mode.into(), params, seq::Config::default()).into()
         }
         CliChunker::Ultra => UltraChunker::new(params).into(),
@@ -69,11 +74,9 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         CliChunker::Fast => FastChunker::new(params).into(),
         CliChunker::Quick => {
             let mut config = QuickCdcConfig::new(sizes);
-            config.skip_bytes = args
-                .quick_jump
-                .map(bytes)
-                .transpose()?
-                .unwrap_or(sizes.min());
+            if let Some(jump) = args.quick_jump {
+                config.skip_bytes = bytes(jump)?;
+            }
             config.normalization_bits = args.quick_normalization;
             config.duplicate_jumps = !args.quick_no_duplicate_jumps;
             QuickChunker::new(config)
@@ -83,6 +86,34 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         CliChunker::Ram => RamChunker::new(sizes).into(),
     };
     Ok(chunker)
+}
+
+/// Opens the report for appending. Rejects a report path that leads to the dataset, also through
+/// a symbolic or hard link. The check covers the returned file itself, so a later change of the
+/// path cannot redirect the write.
+fn open_report(report: &Path, dataset: &Path, dataset_handle: &Handle) -> io::Result<File> {
+    let file = MeasureResult::open_csv(report)?;
+    if Handle::from_file(file.try_clone()?)? == *dataset_handle {
+        let message = format!(
+            "cannot write report '{}' because it points to the input dataset '{}'. \
+             Choose a different directory with --report-path.",
+            report.display(),
+            dataset.display()
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+    }
+    Ok(file)
+}
+
+fn measurement_dataset(path: &str, name: &str) -> io::Result<Dataset> {
+    let dataset = Dataset::new(path, name)?;
+    if dataset.size == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("dataset '{path}' is empty"),
+        ));
+    }
+    Ok(dataset)
 }
 
 fn default_quick_normalization() -> u8 {
@@ -297,7 +328,7 @@ impl Cli {
                 fill_paths,
                 adjustment,
             } => {
-                let dataset = Dataset::new(dataset_path, dataset_name)?;
+                let dataset = measurement_dataset(dataset_path, dataset_name)?;
 
                 let mut distributions = Vec::with_capacity(*count);
                 let adjustment = adjustment.unwrap_or_else(|| 1000);
@@ -345,10 +376,19 @@ impl Cli {
                 dataset_path,
                 dataset_name,
             } => {
-                let dataset = Dataset::new(dataset_path, dataset_name)?;
+                let dataset = measurement_dataset(dataset_path, dataset_name)?;
+                let report = args.report_path.join("dedup-ratio.csv");
+                let dataset_path = Path::new(dataset_path);
+                let dataset_handle = Handle::from_path(dataset_path)?;
+                // Fail before the measurement if the report already leads to the dataset.
+                if report.exists() {
+                    open_report(&report, dataset_path, &dataset_handle)?;
+                }
 
                 let measurement = fixture.measure(&dataset, chunker)?;
-                measurement.write_to_csv(args.report_path.join("dedup-ratio.csv"))?
+                // The path may have changed during the measurement, so check the file again.
+                let report = open_report(&report, dataset_path, &dataset_handle)?;
+                measurement.append_to_csv(report)?
             }
 
             Commands::RunConfig => println!("should choose another command"),
@@ -374,5 +414,26 @@ impl Cli {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_linked_to_the_dataset_after_the_first_check_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (report, dataset) = (dir.path().join("report.csv"), dir.path().join("input"));
+        std::fs::write(&dataset, "data").unwrap();
+        let handle = Handle::from_path(&dataset).unwrap();
+
+        open_report(&report, &dataset, &handle).unwrap();
+        std::fs::remove_file(&report).unwrap();
+        std::fs::hard_link(&dataset, &report).unwrap();
+
+        let error = open_report(&report, &dataset, &handle).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read(&dataset).unwrap(), b"data");
     }
 }

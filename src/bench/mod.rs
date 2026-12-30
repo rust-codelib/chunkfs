@@ -1,4 +1,5 @@
 pub mod generator;
+pub mod incremental;
 mod report;
 
 use std::collections::HashMap;
@@ -15,7 +16,8 @@ use crate::{
     IterableDatabase, WriteMeasurements, MB,
 };
 
-use report::{DedupMeasurement, MeasureResult, Throughput, TimeMeasurement};
+pub use report::MeasureResult;
+use report::{DedupMeasurement, Throughput, TimeMeasurement};
 
 #[derive(Debug, Clone)]
 pub struct Dataset {
