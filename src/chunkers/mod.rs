@@ -13,6 +13,7 @@ fn register_chunkers(registry: &mut ChunkerRegistry) {
             .map_err(RegistryError::InvalidConfig)
     });
     registry.register("rabin", |sizes| Ok(RabinChunker::new(sizes.into()).into()));
+    registry.register("ram", |sizes| Ok(RamChunker::new(sizes).into()));
     registry.register("seq-inc", |sizes| {
         Ok(SeqChunker::new(OperationMode::Increasing, sizes.into(), Config::default()).into())
     });
