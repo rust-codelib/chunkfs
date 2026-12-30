@@ -11,12 +11,12 @@
 
 use std::collections::HashMap;
 
-use cdc_chunkers::SizeParams;
 use criterion::measurement::WallTime;
 use criterion::{BatchSize, BenchmarkGroup, BenchmarkId, Criterion, Throughput};
 
 use chunkfs::chunkers::{
-    FastChunker, MiiChunker, QuickCdcConfig, QuickChunker, RabinChunker, SeqChunker,
+    ChunkerConfig, FastChunker, MiiChunker, QuickCdcConfig, QuickChunker, RabinChunker, SeqChunker,
+    SizeParams,
 };
 use chunkfs::hashers::Sha256Hasher;
 use chunkfs::{create_cdc_filesystem, Chunker, ChunkerRef, KB, MB};
@@ -48,39 +48,30 @@ fn algorithms() -> Vec<Algorithm> {
 }
 
 fn make_chunker(algorithm: Algorithm) -> ChunkerRef {
-    let matched = SizeParams {
-        min: 2 * KB,
-        avg: 8 * KB,
-        max: 32 * KB,
-    };
+    let matched = ChunkerConfig::new(2 * KB, 8 * KB, 32 * KB).expect("valid matched config");
+    let matched_sizes = SizeParams::from(matched);
     match algorithm {
         Algorithm::MiiH6 => MiiChunker::with_interval_len(
-            SizeParams {
-                min: 0,
-                avg: 770,
-                max: 16 * KB,
-            },
+            ChunkerConfig::new(1, 770, 16 * KB).expect("valid MII h=6 config"),
             6,
         )
+        .expect("valid MII h=6 threshold")
         .into(),
         Algorithm::MiiH7 => MiiChunker::with_interval_len(
-            SizeParams {
-                min: 0,
-                avg: 5482,
-                max: 32 * KB,
-            },
+            ChunkerConfig::new(1, 5482, 32 * KB).expect("valid MII h=7 config"),
             7,
         )
+        .expect("valid MII h=7 threshold")
         .into(),
         Algorithm::MiiDefault => MiiChunker::new(matched).into(),
-        Algorithm::Rabin => RabinChunker::new(matched).into(),
-        Algorithm::Fast => FastChunker::new(matched).into(),
+        Algorithm::Rabin => RabinChunker::new(matched_sizes).into(),
+        Algorithm::Fast => FastChunker::new(matched_sizes).into(),
         Algorithm::Quick => QuickChunker::new(QuickCdcConfig::new(matched))
             .expect("valid QuickCDC config")
             .into(),
         Algorithm::Seq => SeqChunker::new(
             chunkfs::chunkers::seq::OperationMode::Increasing,
-            matched,
+            matched_sizes,
             chunkfs::chunkers::seq::Config::default(),
         )
         .into(),

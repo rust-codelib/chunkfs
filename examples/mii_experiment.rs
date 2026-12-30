@@ -11,14 +11,14 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
 
-use cdc_chunkers::SizeParams;
 use chunkfs::bench::generator::{
     DatasetGenerator, DatasetKind, Edit, SeededGenerator, SeededParameters,
 };
 use chunkfs::bench::incremental::{measure, IncrementalScenario, Version};
 use chunkfs::chunkers::seq::{Config as SeqConfig, OperationMode};
 use chunkfs::chunkers::{
-    FastChunker, MiiChunker, QuickCdcConfig, QuickChunker, RabinChunker, SeqChunker,
+    ChunkerConfig, FastChunker, MiiChunker, QuickCdcConfig, QuickChunker, RabinChunker, SeqChunker,
+    SizeParams,
 };
 use chunkfs::{Chunk, ChunkerRef, KB, MB};
 
@@ -32,71 +32,51 @@ struct ChunkerSpec {
 }
 
 /// Registered algorithms calibrated around ~8 KiB empirical mean chunk size
-/// (plus `MII-pure-h7` with `min=0` to isolate `min`-skipping effects).
+/// (plus `MII-pure-h7` with `min=1`, equivalent to unbounded minimum for `h=7`, to isolate
+/// `min`-skipping effects).
 ///
 /// Extensible to upcoming chunkers (`Gear`, `PCI`) once merged into `chunkfs::chunkers`.
 fn chunker_specs() -> Vec<ChunkerSpec> {
     fn mii_pure() -> ChunkerRef {
-        MiiChunker::with_interval_len(
-            SizeParams {
-                min: 0,
-                avg: 5482,
-                max: 32 * KB,
-            },
-            7,
-        )
-        .into()
+        // For h = 7 >= 2, min = 1 is mathematically identical to min = 0 since any triggered
+        // interval has length >= 7 > 1.
+        let sizes = ChunkerConfig::new(1, 5482, 32 * KB).expect("valid MII-pure config");
+        MiiChunker::with_interval_len(sizes, 7)
+            .expect("valid MII threshold")
+            .into()
     }
 
     fn mii_bounded() -> ChunkerRef {
-        MiiChunker::new(SizeParams {
-            min: 2 * KB,
-            avg: 8 * KB,
-            max: 32 * KB,
-        })
-        .into()
+        let sizes = ChunkerConfig::new(2 * KB, 8 * KB, 32 * KB).expect("valid MII-bounded config");
+        MiiChunker::new(sizes).into()
     }
 
     fn rabin_matched() -> ChunkerRef {
-        // Note: cdc-chunkers::rabin uses a fixed internal mask (~11.5-15.4 KiB empirical avg)
+        // Note: cdc-chunkers::rabin uses a fixed internal mask (~15.4-15.7 KiB empirical avg)
         // regardless of `sizes.avg`, so chunk-normalized metrics (`AffCnt`, `Aff/Avg`) should be
         // compared alongside raw `AffBytes`.
-        RabinChunker::new(SizeParams {
-            min: 2 * KB,
-            avg: 8 * KB,
-            max: 32 * KB,
-        })
-        .into()
+        let sizes = ChunkerConfig::new(2 * KB, 8 * KB, 32 * KB).expect("valid Rabin config");
+        RabinChunker::new(SizeParams::from(sizes)).into()
     }
 
     fn fast_matched() -> ChunkerRef {
-        FastChunker::new(SizeParams {
-            min: 2 * KB,
-            avg: 8 * KB,
-            max: 32 * KB,
-        })
-        .into()
+        let sizes = ChunkerConfig::new(2 * KB, 8 * KB, 32 * KB).expect("valid FastCDC config");
+        FastChunker::new(SizeParams::from(sizes)).into()
     }
 
     fn quick_matched() -> ChunkerRef {
-        QuickChunker::new(QuickCdcConfig::new(SizeParams {
-            min: 2 * KB,
-            avg: 8 * KB,
-            max: 32 * KB,
-        }))
-        .expect("valid QuickCDC config")
-        .into()
+        let sizes = ChunkerConfig::new(2 * KB, 8 * KB, 32 * KB).expect("valid QuickCDC config");
+        QuickChunker::new(QuickCdcConfig::new(sizes))
+            .expect("valid QuickCDC config")
+            .into()
     }
 
     fn seq_matched() -> ChunkerRef {
         // SeqCDC ignores `avg` and triggers after `min`, so min=5KiB calibrates Avg near ~8 KiB.
+        let sizes = ChunkerConfig::new(5 * KB, 8 * KB, 32 * KB).expect("valid SeqCDC config");
         SeqChunker::new(
             OperationMode::Increasing,
-            SizeParams {
-                min: 5 * KB,
-                avg: 8 * KB,
-                max: 32 * KB,
-            },
+            SizeParams::from(sizes),
             SeqConfig::default(),
         )
         .into()

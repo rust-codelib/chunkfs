@@ -30,7 +30,7 @@ pub use config::{ChunkerConfig, ChunkerConfigError};
 pub use fast::FastChunker;
 pub use fixed_size::FSChunker;
 pub use leap::LeapChunker;
-pub use mii::MiiChunker;
+pub use mii::{MiiChunker, MiiConfig, MiiConfigError};
 pub use quickcdc::{QuickCdcConfig, QuickCdcConfigError, QuickCdcStats, QuickChunker};
 pub use rabin::RabinChunker;
 pub use seq::SeqChunker;
