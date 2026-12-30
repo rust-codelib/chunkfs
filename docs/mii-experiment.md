@@ -8,7 +8,7 @@
 
 ## Что измеряли
 
-Реализован алгоритм MII (`src/chunkers/mii.rs`) с выделенным конечным автоматом интервала (`pub mod state_machine`: `IntervalStateMachine`, `IntervalState`, `IntervalEvent`), конфигурацией на базе `ChunkerConfig` (`MiiConfig` / `MiiConfigError`, валидирующей `0 < min <= avg <= max` и `h ∈ 1..=256`) и выводом порога `h` из `ChunkerConfig` по уравнению (2) из `arXiv:2409.06066v3` (Sec. IV-D):
+Реализован алгоритм MII (`src/chunkers/mii.rs`) с выделенным конечным автоматом интервала (`pub mod state_machine`: `IntervalStateMachine`, `IntervalState`, `IntervalEvent`), конфигурацией на базе `ChunkerConfig` (`MiiConfig` / `MiiConfigError`, валидирующей `0 < min <= avg <= max` и `h ∈ 1..=256`), регистрацией `"mii"` в `ChunkerRegistry` (`src/chunkers/mod.rs`) и выводом порога `h` из `ChunkerConfig` по уравнению (2) из `arXiv:2409.06066v3` (Sec. IV-D):
 
 $$\mu(h) = \left(\frac{\binom{256}{h}}{256^h}\right)^{-1} + h, \qquad P(h) = \frac{\binom{256}{h}}{256^h}$$
 

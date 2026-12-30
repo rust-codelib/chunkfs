@@ -7,6 +7,7 @@ fn register_chunkers(registry: &mut ChunkerRegistry) {
     registry.register("fast", |sizes| Ok(FastChunker::new(sizes.into()).into()));
     registry.register("fixed", |sizes| Ok(FSChunker::new(sizes.avg()).into()));
     registry.register("leap", |sizes| Ok(LeapChunker::new(sizes.into()).into()));
+    registry.register("mii", |sizes| Ok(MiiChunker::new(sizes).into()));
     registry.register("quick", |sizes| {
         QuickChunker::new(QuickCdcConfig::new(sizes))
             .map(Into::into)
