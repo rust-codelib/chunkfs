@@ -151,7 +151,10 @@ where
         Ok(self.storage.retrieve(&hashes)?.concat()) // it assumes that all retrieved data segments are in correct order
     }
 
-    /// Reads at most 1 MB of data from a file and returns it.
+    /// Reads the next chunks of a file, at most 1 MB in total, and returns their data.
+    /// If the next chunk is larger than 1 MB, returns that whole chunk.
+    ///
+    /// Returned data is empty only when the end of the file is reached.
     ///
     /// **Careful:** it modifies internal `FileHandle` data. After using this `write_to_file` should not be used on the same FileHandle.
     pub fn read_from_file(&self, handle: &mut FileHandle) -> io::Result<Vec<u8>> {

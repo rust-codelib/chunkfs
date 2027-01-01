@@ -37,7 +37,7 @@ pub const GB: usize = 1024 * MB;
 
 /// Block size, used by [`read`][crate::FileSystem::read_from_file]
 /// and [`write`][crate::FileSystem::write_to_file] methods in the [`FileSystem`].
-/// Blocks given to the user or by them must be of this size.
+/// Blocks given to the user can be smaller, or larger if a single chunk exceeds this size.
 const SEG_SIZE: usize = MB; // 1MB
 
 /// A chunk of the processed data. Doesn't store any data,
