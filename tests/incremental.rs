@@ -1,10 +1,12 @@
 #![cfg(all(feature = "bench", feature = "chunkers"))]
 
 use chunkfs::bench::generator::Edit;
-use chunkfs::bench::incremental::{measure, write_csv, IncrementalScenario, Version};
+use chunkfs::bench::incremental::{
+    chunk_version, measure, write_csv, IncrementalScenario, Version,
+};
 use chunkfs::bench::Dataset;
 use chunkfs::chunkers::FSChunker;
-use chunkfs::{Chunk, Chunker};
+use chunkfs::Chunk;
 
 #[test]
 fn insertion_at_boundary_keeps_the_left_boundary_and_shifts_the_suffix() {
@@ -86,7 +88,7 @@ fn generated_chain_uses_actual_sizes_and_replays_identically() {
     assert!(grew && shrank);
     let mut fixed = FSChunker::new(256);
     let rows = measure(&versions, "fixed,256", |data| {
-        fixed.chunk_data(data, Vec::new())
+        chunk_version(&mut fixed, data)
     })
     .unwrap();
     assert_eq!(rows.len(), scenario.steps);
@@ -115,10 +117,7 @@ fn no_edits_and_no_internal_boundaries_have_undefined_ratios() {
     };
     let versions = scenario.generate(base, dir.path()).unwrap();
     let mut fixed = FSChunker::new(4);
-    let rows = measure(&versions, "fixed", |data| {
-        fixed.chunk_data(data, Vec::new())
-    })
-    .unwrap();
+    let rows = measure(&versions, "fixed", |data| chunk_version(&mut fixed, data)).unwrap();
     assert_eq!(rows[0].boundary_match_absolute, None);
     assert_eq!(rows[0].boundary_match_absolute_outside_edits, None);
     assert_eq!(rows[0].boundary_match_adjusted, None);

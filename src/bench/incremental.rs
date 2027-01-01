@@ -2,7 +2,7 @@
 
 use super::generator::{DatasetKind, Edit, SeededGenerator, SeededParameters};
 use super::Dataset;
-use crate::Chunk;
+use crate::{Chunk, Chunker};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -162,18 +162,26 @@ impl Snapshot {
     }
 }
 
+/// Chunk one complete version, including an empty one, and promote its history.
+/// Use the same chunker for successive versions of a single file.
+pub fn chunk_version(chunker: &mut dyn Chunker, data: &[u8]) -> Vec<Chunk> {
+    let chunks = chunker.chunk_data(data, Vec::new());
+    chunker.finish_version();
+    chunks
+}
+
 /// Feed each complete version to the same callback, including v0. Stateful
-/// chunkers should finalize their version in the callback before returning.
+/// chunkers should use [`chunk_version`] in the callback to finalize each version.
 pub fn measure<'a>(
     versions: &[Version],
     algorithm: &'a str,
-    mut chunk_version: impl FnMut(&[u8]) -> Vec<Chunk>,
+    mut process_version: impl FnMut(&[u8]) -> Vec<Chunk>,
 ) -> io::Result<Vec<Transition<'a>>> {
     let mut previous: Option<Snapshot> = None;
     let mut rows = Vec::new();
     for (i, version) in versions.iter().enumerate() {
         let data = std::fs::read(&version.dataset.path)?;
-        let chunks = chunk_version(&data);
+        let chunks = process_version(&data);
         let mut covered = 0;
         for chunk in &chunks {
             if chunk.offset() != covered

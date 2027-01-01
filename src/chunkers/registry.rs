@@ -93,8 +93,8 @@ mod tests {
     use super::*;
     use crate::chunkers::seq::{Config, OperationMode};
     use crate::chunkers::{
-        FSChunker, FastChunker, LeapChunker, QuickCdcConfig, QuickChunker, RabinChunker,
-        SeqChunker, SuperChunker, UltraChunker,
+        FSChunker, FastChunker, HcrboChunker, LeapChunker, QuickCdcConfig, QuickChunker,
+        RabinChunker, SeqChunker, SuperChunker, UltraChunker,
     };
     use crate::Chunker;
     use rand::{rngs::StdRng, RngCore, SeedableRng};
@@ -104,9 +104,10 @@ mod tests {
         let mut data = vec![0; 256 * 1024];
         StdRng::seed_from_u64(42).fill_bytes(&mut data);
         let sizes = ChunkerConfig::new(1024, 4096, 16384).unwrap();
-        let cases: [(&str, Box<dyn Chunker>); 9] = [
+        let cases: [(&str, Box<dyn Chunker>); 10] = [
             ("fast", Box::new(FastChunker::new(sizes.into()))),
             ("fixed", Box::new(FSChunker::new(sizes.avg()))),
+            ("hcrbocdc", Box::new(HcrboChunker::new(sizes))),
             ("leap", Box::new(LeapChunker::new(sizes.into()))),
             (
                 "quick",

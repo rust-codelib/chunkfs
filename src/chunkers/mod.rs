@@ -6,6 +6,7 @@ fn register_chunkers(registry: &mut ChunkerRegistry) {
 
     registry.register("fast", |sizes| Ok(FastChunker::new(sizes.into()).into()));
     registry.register("fixed", |sizes| Ok(FSChunker::new(sizes.avg()).into()));
+    registry.register("hcrbocdc", |sizes| Ok(HcrboChunker::new(sizes).into()));
     registry.register("leap", |sizes| Ok(LeapChunker::new(sizes.into()).into()));
     registry.register("quick", |sizes| {
         QuickChunker::new(QuickCdcConfig::new(sizes))
@@ -29,6 +30,8 @@ pub use config::{ChunkerConfig, ChunkerConfigError};
 
 pub use fast::FastChunker;
 pub use fixed_size::FSChunker;
+pub use gear::{GearChunker, GearConfig, GearConfigError};
+pub use hcrbocdc::{HcrboChunker, HcrboStats, MaskSchedule};
 pub use leap::LeapChunker;
 pub use quickcdc::{QuickCdcConfig, QuickCdcConfigError, QuickCdcStats, QuickChunker};
 pub use rabin::RabinChunker;
@@ -39,6 +42,8 @@ pub use ultra::UltraChunker;
 mod config;
 mod fast;
 mod fixed_size;
+mod gear;
+mod hcrbocdc;
 mod leap;
 mod quickcdc;
 mod rabin;

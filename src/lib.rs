@@ -86,6 +86,11 @@ pub trait Chunker: Debug {
     /// data buffer. Used to pre-allocate the buffer with the required size so that allocation times are not counted
     /// towards total chunking time.
     fn estimate_chunk_count(&self, data: &[u8]) -> usize;
+
+    /// Finish a complete version before processing the next version of the same file.
+    /// Keep one instance per file. Call exactly once after the final buffer of
+    /// each version, including empty versions. Stateless chunkers need no action.
+    fn finish_version(&mut self) {}
 }
 
 /// Reference to a chunker that can be re-used.
