@@ -313,8 +313,7 @@ impl Cli {
                 let dataset = measurement_dataset(dataset_path, dataset_name)?;
 
                 let measurement_path = args.report_path.join("report.csv");
-                let distribution_path =
-                    |index| args.report_path.join(format!("distribution.{index}.json"));
+                let mut distribution_paths = Vec::new();
                 let mut inputs = ReportInputs::new(REPORT_HINT);
                 if *count > 0 {
                     for path in std::iter::once(dataset_path).chain(fill_paths.iter().flatten()) {
@@ -322,7 +321,8 @@ impl Cli {
                     }
                     inputs.check_existing(&measurement_path)?;
                     for index in 0..*count {
-                        inputs.check_existing(&distribution_path(index))?;
+                        distribution_paths
+                            .push(inputs.plan_distribution(&args.report_path, index)?);
                     }
                 }
 
@@ -355,8 +355,8 @@ impl Cli {
                     measurement.append_to_csv(inputs.open_csv(&measurement_path)?)?;
                 }
 
-                for (index, distribution) in distributions.into_iter().enumerate() {
-                    let file = inputs.open_distribution(&distribution_path(index))?;
+                for (path, distribution) in distribution_paths.into_iter().zip(distributions) {
+                    let file = inputs.create_distribution(path)?;
                     crate::write_distribution(file, distribution)?;
                 }
             }

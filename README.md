@@ -189,3 +189,8 @@ It saves each run result to a `csv` file in the directory given by the `report-p
 
 Besides the metrics, it provides information about the dataset and time when benchmark was finished. 
 
+For each measurement, `measure` also saves the chunk size distribution as
+`distribution.<index>.json` in the report directory, starting at index 0.
+If the name is taken, the CLI chooses the first available suffix independently
+for each index (`distribution.0.1.json`, `distribution.0.2.json`, and so on).
+A FIFO or device at a distribution path redirects the output to that stream.

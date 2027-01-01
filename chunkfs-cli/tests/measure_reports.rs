@@ -6,6 +6,10 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn measure_command(dir: &Path, dataset: &Path) -> Command {
+    fixed_size_command(dir, dataset, "1", "3")
+}
+
+fn fixed_size_command(dir: &Path, dataset: &Path, size: &str, count: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_chunkfscli"));
     command
         .args(["--database", "hashmap", "--hasher", "sha256"])
@@ -13,17 +17,19 @@ fn measure_command(dir: &Path, dataset: &Path) -> Command {
             "--chunker",
             "fixed-size",
             "--min",
-            "1",
+            size,
             "--avg",
-            "1",
+            size,
             "--max",
-            "1",
+            size,
         ])
         .arg("--report-path")
         .arg(dir.join("report"))
         .args(["measure", "--dataset-path"])
         .arg(dataset)
-        .args(["--dataset-name", "example", "--count", "3"]);
+        .arg("--dataset-name")
+        .arg(dataset.file_name().unwrap())
+        .args(["--count", count]);
     command
 }
 
@@ -92,27 +98,73 @@ fn a_csv_symlink_to_the_dataset_is_rejected() {
 }
 
 #[test]
-fn measure_appends_rows_and_replaces_only_the_requested_distributions() {
+fn measure_preserves_distributions_across_runs() {
     let dir = workdir();
-    let dataset = dir.path().join("input");
-    let report = dir.path().join("report");
+    let dir = dir.path();
+    let report = dir.join("report");
+    let dataset = dir.join("input");
+    let other = dir.join("other");
+    fs::write(&other, [0; 4096]).unwrap();
+    // Only the requested indices (0..3) are report paths.
     fs::hard_link(&dataset, report.join("distribution.3.json")).unwrap();
-    for _ in 0..2 {
-        fs::write(report.join("distribution.0.json"), [0; 4096]).unwrap();
-        let output = measure(dir.path(), &dataset, &[]);
+
+    let mut saved = Vec::new();
+    for (input, size, suffixes) in [
+        (&dataset, "1", &[""][..]),
+        (&dataset, "2", &[".1", "", ""]),
+        (&other, "2", &[".2", ".1"]),
+        (&other, "2", &[".3", ".2"]),
+    ] {
+        let count = suffixes.len().to_string();
+        let output = fixed_size_command(dir, input, size, &count)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        for index in 0..3 {
-            let data = fs::read(report.join(format!("distribution.{index}.json"))).unwrap();
+        for (path, data) in &saved {
+            assert_eq!(&fs::read(path).unwrap(), data);
+        }
+        for (index, suffix) in suffixes.iter().enumerate() {
+            let path = report.join(format!("distribution.{index}{suffix}.json"));
+            let data = fs::read(&path).unwrap();
             let pairs: Vec<(usize, u32)> = serde_json::from_slice(&data).unwrap();
             assert!(!pairs.is_empty());
+            saved.push((path, data));
         }
     }
     let csv = fs::read_to_string(report.join("report.csv")).unwrap();
-    assert_eq!(csv.lines().count(), 7);
+    assert_eq!(csv.lines().count(), 9);
+}
+
+#[test]
+fn a_link_to_an_input_at_a_numbered_path_is_rejected_before_appending() {
+    let dir = workdir();
+    let dir = dir.path();
+    let report = dir.join("report");
+    let dataset = dir.join("input");
+    let conflict = report.join("distribution.2.1.json");
+    fs::write(report.join("distribution.2.json"), "old").unwrap();
+    fs::hard_link(&dataset, &conflict).unwrap();
+    assert_conflict(measure(dir, &dataset, &[]), &conflict, &dataset);
+    assert_eq!(fs::read_dir(report).unwrap().count(), 2);
+}
+
+#[test]
+fn zero_measurements_leave_reports_untouched() {
+    let dir = workdir();
+    let dir = dir.path();
+    let output = fixed_size_command(dir, &dir.join("input"), "1", "0")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_dir(dir.join("report")).unwrap().count(), 0);
 }
 
 #[cfg(target_os = "linux")]
@@ -140,6 +192,42 @@ fn measure_accepts_more_fill_paths_than_open_files() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(dir.join("report/distribution.2.json").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn directories_and_symlinks_are_preserved() {
+    use std::os::unix::fs::symlink;
+    let dir = workdir();
+    let dir = dir.path();
+    let report = dir.join("report");
+    let existing = dir.join("existing");
+    let missing = dir.join("missing");
+    fs::write(&existing, "old").unwrap();
+    symlink(&existing, report.join("distribution.0.json")).unwrap();
+    symlink(&missing, report.join("distribution.1.json")).unwrap();
+    let directory = report.join("distribution.2.json");
+    fs::create_dir(&directory).unwrap();
+    symlink(&directory, report.join("distribution.2.1.json")).unwrap();
+    let output = measure(dir, &dir.join("input"), &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(existing).unwrap(), b"old");
+    assert!(!missing.exists());
+    assert!(directory.is_dir());
+    assert!(report.join("distribution.2.1.json").is_symlink());
+    assert!(report.join("distribution.2.2.json").is_file());
+    for index in 0..2 {
+        assert!(report
+            .join(format!("distribution.{index}.json"))
+            .is_symlink());
+        assert!(report
+            .join(format!("distribution.{index}.1.json"))
+            .is_file());
+    }
 }
 
 #[cfg(unix)]
