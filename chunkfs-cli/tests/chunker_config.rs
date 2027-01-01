@@ -7,7 +7,7 @@ use chunkfs::chunkers::ChunkerConfig;
 use chunkfs::KB;
 use common::workdir;
 
-const CHUNKERS: [&str; 8] = [
+const CHUNKERS: [&str; 9] = [
     "super",
     "rabin",
     "seq",
@@ -16,6 +16,7 @@ const CHUNKERS: [&str; 8] = [
     "fixed-size",
     "fast",
     "quick",
+    "ram",
 ];
 
 fn binary() -> Command {

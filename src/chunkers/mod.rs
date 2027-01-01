@@ -13,6 +13,7 @@ fn register_chunkers(registry: &mut ChunkerRegistry) {
             .map_err(RegistryError::InvalidConfig)
     });
     registry.register("rabin", |sizes| Ok(RabinChunker::new(sizes.into()).into()));
+    registry.register("ram", |sizes| Ok(RamChunker::new(sizes).into()));
     registry.register("seq-inc", |sizes| {
         Ok(SeqChunker::new(OperationMode::Increasing, sizes.into(), Config::default()).into())
     });
@@ -32,6 +33,7 @@ pub use fixed_size::FSChunker;
 pub use leap::LeapChunker;
 pub use quickcdc::{QuickCdcConfig, QuickCdcConfigError, QuickCdcStats, QuickChunker};
 pub use rabin::RabinChunker;
+pub use ram::RamChunker;
 pub use seq::SeqChunker;
 pub use supercdc::SuperChunker;
 pub use ultra::UltraChunker;
@@ -42,6 +44,7 @@ mod fixed_size;
 mod leap;
 mod quickcdc;
 mod rabin;
+mod ram;
 pub mod seq;
 mod supercdc;
 mod ultra;
