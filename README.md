@@ -53,6 +53,12 @@ QuickCDC is available as `chunkers::{QuickChunker, QuickCdcConfig}` and CLI `--c
 Its jump controls, paper reference, experiment methodology and results are in
 [benchmarks/README.md](benchmarks/README.md).
 
+Gear is available as `chunkers::{GearChunker, GearConfig}` and CLI `--chunker gear`.
+Its paper reference, experiment methodology and results are in
+[benchmarks/gear.md](benchmarks/gear.md).
+
+HcrboCDC is available as `chunkers::HcrboChunker` and CLI `--chunker hcrbocdc`.
+
 ### Chunk sizes
 
 `chunkers::ChunkerConfig` holds the minimum, average and maximum chunk size in bytes and guarantees
@@ -157,7 +163,7 @@ Options:
       --config <CONFIG>            Path to a config (exclusive)
       --database <DATABASE>        Underlying database [possible values: hashmap]
       --hasher <HASHER>            Hasher used for chunks [possible values: sha256, simple]
-      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast, quick]
+      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast, gear, hcrbocdc, quick]
       --quick-jump <QUICK_JUMP>    QuickCDC minimum jump size in KB; zero disables this jump
       --quick-normalization <QUICK_NORMALIZATION>
                                    QuickCDC mask-bit adjustment around the target size [default: 1]

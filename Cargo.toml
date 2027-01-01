@@ -31,7 +31,7 @@ chrono = { version = "0.4", optional = true, features = ["serde"] }
 tempfile = { version = "3.14", optional = true }
 
 [features]
-chunkers = ["cdc-chunkers", "fastcdc", "serde"]
+chunkers = ["cdc-chunkers", "fastcdc", "serde", "sha2"]
 hashers = ["sha2"]
 bench = ["uuid", "rand", "itertools", "csv", "serde", "serde_with", "chrono", "tempfile"]
 
@@ -55,4 +55,8 @@ harness = false
 
 [[bench]]
 name = "quickcdc"
+harness = false
+
+[[bench]]
+name = "gear"
 harness = false
