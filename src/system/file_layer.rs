@@ -6,11 +6,10 @@ use crate::system::storage::SpansInfo;
 use crate::{ChunkHash, ChunkerRef};
 use crate::{WriteMeasurements, SEG_SIZE};
 
-/// Hashed span, starting at `offset`.
+/// Hashed span of `len` bytes, starts where the previous span of the file ends.
 #[derive(Debug, PartialEq, Eq, Default, Clone, Hash)]
 pub struct FileSpan<Hash: ChunkHash> {
     hash: Hash,
-    offset: usize,
     len: usize,
 }
 
@@ -138,7 +137,6 @@ impl<Hash: ChunkHash> FileLayer<Hash> {
         for span in info.spans {
             file.spans.push(FileSpan {
                 hash: span.hash,
-                offset: handle.offset,
                 len: span.length,
             });
             handle.offset += span.length;
@@ -147,25 +145,31 @@ impl<Hash: ChunkHash> FileLayer<Hash> {
         handle.measurements += info.measurements;
     }
 
-    /// Reads 1 MB of data from the open file and returns received hashes,
+    /// Reads up to 1 MB of data from the open file and returns received hashes,
     /// starting point is based on the `FileHandle`'s offset.
+    ///
+    /// A chunk larger than 1 MB is returned on its own, so the result is empty only at the end of the file.
     pub fn read(&self, handle: &mut FileHandle) -> Vec<Hash> {
         let file = self.find_file(handle);
 
+        let mut span_end = 0;
         let mut bytes_read = 0;
         let hashes = file
             .spans
             .iter()
-            .skip_while(|span| span.offset < handle.offset) // find current span in the file
+            .skip_while(|span| {
+                let span_start = span_end;
+                span_end += span.len;
+                span_start < handle.offset
+            }) // find current span in the file
             .take_while(|span| {
-                bytes_read += span.len;
-                if bytes_read > SEG_SIZE {
-                    bytes_read -= span.len;
+                if bytes_read > 0 && bytes_read + span.len > SEG_SIZE {
                     false
                 } else {
+                    bytes_read += span.len;
                     true
                 }
-            }) // take 1 MB of spans after current one
+            }) // take 1 MB of spans after current one, or a single larger span
             .map(|span| span.hash.clone()) // take their hashes
             .collect();
 
@@ -190,17 +194,11 @@ impl<Hash: ChunkHash> FileLayer<Hash> {
 
         let mut distribution = HashMap::new();
 
-        let lengths = file
-            .spans
-            .iter()
-            .zip(file.spans.iter().skip(1))
-            .map(|(first, second)| second.offset - first.offset);
-
-        for (span, length) in file.spans.iter().zip(lengths) {
+        for span in &file.spans {
             distribution
                 .entry(span.hash.clone())
                 .and_modify(|(count, _)| *count += 1)
-                .or_insert((1, length));
+                .or_insert((1, span.len));
         }
         distribution
     }
@@ -225,33 +223,29 @@ impl<Hash: ChunkHash> FileLayer<Hash> {
         let unique_spans = file
             .spans
             .iter()
-            .zip(file.spans.iter().skip(1))
-            .map(|(first, second)| (first, second.offset - first.offset))
-            .unique_by(|(span, _)| &span.hash)
-            .collect::<Vec<(&FileSpan<Hash>, usize)>>();
+            .unique_by(|span| &span.hash)
+            .collect::<Vec<&FileSpan<Hash>>>();
 
-        let unique_length = unique_spans.iter().map(|(_, length)| length).sum::<usize>();
+        let unique_length = unique_spans.iter().map(|span| span.len).sum::<usize>();
         let total_size = ((unique_length as f64) * dedup_ratio) as usize;
 
         let dedup_percentage = dedup_ratio.recip();
         let num_repeating = (unique_spans.len() as f64 * dedup_percentage).ceil() as usize;
 
         let mut to_add = 0;
-        let repeating_spans =
-            unique_spans
-                .iter()
-                .take(num_repeating)
-                .cycle()
-                .take_while(|(_, length)| {
-                    to_add += *length;
-                    to_add <= total_size
-                });
+        let repeating_spans = unique_spans
+            .iter()
+            .take(num_repeating)
+            .cycle()
+            .take_while(|span| {
+                to_add += span.len;
+                to_add <= total_size
+            });
 
         let remaining_spans = unique_spans.iter().skip(num_repeating);
 
         let spans = repeating_spans
             .chain(remaining_spans)
-            .map(|(span, _)| span)
             .cloned()
             .cloned()
             .collect();
