@@ -70,10 +70,8 @@ impl Chunk {
 /// Base functionality for objects that split given data into chunks.
 /// Doesn't modify the given data or do anything else.
 ///
-/// Returned chunks cover the input in order, including a provisional last chunk.
-/// ChunkFS retains this last chunk and prepends its bytes to the next input buffer;
-/// at end of file the remaining bytes are flushed. A chunker must not commit an
-/// incomplete tail to its learned boundary history.
+/// Direct calls cover the full input. Storage uses [`Chunker::chunk_stream`]
+/// to defer boundaries that may change when more bytes arrive.
 pub trait Chunker: Debug {
     /// Goes through whole `data` and returns contiguous chunks, including the last tail.
     /// Empty input produces no chunks; nonempty input must be fully covered.
@@ -81,6 +79,41 @@ pub trait Chunker: Debug {
     /// `empty` is an empty vector whose capacity is determined by [`estimate_chunk_count`][Chunker::estimate_chunk_count].
     /// Resulting chunks should be written right to it, and it should be returned as result.
     fn chunk_data(&mut self, data: &[u8], empty: Vec<Chunk>) -> Vec<Chunk>;
+
+    /// Emit stable chunks and return `(chunks, keep)`, reusing the empty vector.
+    ///
+    /// The first `context` bytes of `data` were already emitted (zero on the first
+    /// call). They are available for lookbehind only. Offsets are relative to
+    /// `data`. Nonempty chunks must tile a contiguous prefix of `data[context..]`
+    /// starting at `context`, with no gaps or overlaps.
+    ///
+    /// If the last chunk ends at `end`, request `keep <= end` bytes of left
+    /// context. Storage retains `data[end - keep..]` and passes `context = keep`
+    /// next time. An empty result defers the whole unprocessed suffix. Storage
+    /// then leaves the buffer and context unchanged and ignores `keep`.
+    ///
+    /// Storage appends new bytes only when `eof` is false. At EOF it passes
+    /// only the retained buffer if any unprocessed bytes remain. Emit all of
+    /// `data[context..]` on that call. The default defers the last chunk and
+    /// emits it as-is at EOF. Keep provisional cuts out of learned history.
+    fn chunk_stream(
+        &mut self,
+        data: &[u8],
+        context: usize,
+        eof: bool,
+        mut empty: Vec<Chunk>,
+    ) -> (Vec<Chunk>, usize) {
+        debug_assert_eq!(context, 0);
+        if eof {
+            if !data.is_empty() {
+                empty.push(Chunk::new(0, data.len()));
+            }
+        } else {
+            empty = self.chunk_data(data, empty);
+            empty.pop();
+        }
+        (empty, 0)
+    }
 
     /// Returns an estimate amount of chunks that will be created once the algorithm runs through the whole
     /// data buffer. Used to pre-allocate the buffer with the required size so that allocation times are not counted

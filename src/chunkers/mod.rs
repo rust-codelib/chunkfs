@@ -1,16 +1,47 @@
 mod registry;
 pub use registry::{ChunkerRegistry, RegistryError};
 
+/// Algorithm-specific validation failure after [`ChunkerConfig`] checked the size bounds.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AlgorithmConfigError {
+    QuickCdc(QuickCdcConfigError),
+    Lmc(LmcConfigError),
+}
+
+impl std::fmt::Display for AlgorithmConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::QuickCdc(err) => err.fmt(f),
+            Self::Lmc(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for AlgorithmConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::QuickCdc(err) => Some(err),
+            Self::Lmc(err) => Some(err),
+        }
+    }
+}
+
 fn register_chunkers(registry: &mut ChunkerRegistry) {
     use seq::{Config, OperationMode};
 
     registry.register("fast", |sizes| Ok(FastChunker::new(sizes.into()).into()));
     registry.register("fixed", |sizes| Ok(FSChunker::new(sizes.avg()).into()));
     registry.register("leap", |sizes| Ok(LeapChunker::new(sizes.into()).into()));
+    registry.register("lmc", |sizes| {
+        LmcChunker::new(LmcConfig::new(sizes))
+            .map(Into::into)
+            .map_err(AlgorithmConfigError::Lmc)
+    });
     registry.register("quick", |sizes| {
         QuickChunker::new(QuickCdcConfig::new(sizes))
             .map(Into::into)
-            .map_err(RegistryError::InvalidConfig)
+            .map_err(AlgorithmConfigError::QuickCdc)
     });
     registry.register("rabin", |sizes| Ok(RabinChunker::new(sizes.into()).into()));
     registry.register("seq-inc", |sizes| {
@@ -30,6 +61,7 @@ pub use config::{ChunkerConfig, ChunkerConfigError};
 pub use fast::FastChunker;
 pub use fixed_size::FSChunker;
 pub use leap::LeapChunker;
+pub use lmc::{LmcChunker, LmcConfig, LmcConfigError};
 pub use quickcdc::{QuickCdcConfig, QuickCdcConfigError, QuickCdcStats, QuickChunker};
 pub use rabin::RabinChunker;
 pub use seq::SeqChunker;
@@ -40,6 +72,7 @@ mod config;
 mod fast;
 mod fixed_size;
 mod leap;
+pub mod lmc;
 mod quickcdc;
 mod rabin;
 pub mod seq;

@@ -15,29 +15,19 @@
 //!
 //! 1. **Empty buffer.** `chunk_data(&[], empty)` must return an *empty* vector
 //!    (or the given `empty` vector unchanged) — that is the `Chunker`
-//!    contract: empty input yields no chunks. A chunk with length 0 does not
-//!    break `StorageWriter::write` (storage would carry it as `rest`), but a
-//!    panic on `data.first()` crashes the same call path.
+//!    contract. Never emit zero-length chunks.
 //! 2. **Tail of the data.** If the end of `data` is reached before a boundary
 //!    condition fires, the remaining bytes must be returned as a chunk that
 //!    ends exactly at `data.len()`. If instead no boundary fires within `max`
 //!    bytes, cut at `offset + max` (saturating, capped at `data.len()`):
 //!    ending the chunk at `data.len()` there would stretch it past `max`.
-//!    `StorageWriter::write` (`src/system/storage.rs`) keeps the last chunk
-//!    of every call as `rest` and prepends it to the next segment, so the
-//!    tail is re-chunked together with the next call; returning a shorter
-//!    "rest" — or dropping the tail — would silently lose bytes at the
-//!    segment border.
-//! 3. **SEG_SIZE invariant.** `chunk_data` is called with `rest + segment`:
-//!    `segment` is up to SEG_SIZE (1 MB) of fresh data, `rest` is the previous
-//!    call's last chunk, so the buffer **may exceed 1 MB**. Every call starts
-//!    a fresh chunk at its own offset 0: chunk offsets are **relative to the
-//!    passed buffer**, and `Chunk::range()` of neighbouring chunks must tile
-//!    the buffer completely without gaps or overlaps. The last chunk of a
-//!    call is provisional — storage re-cuts it together with the next
-//!    segment — so feeding a file in segment-sized calls with the tail
-//!    carried over must cover every byte exactly once (never drop or
-//!    duplicate bytes).
+//! 3. **Streaming.** The default `Chunker::chunk_stream` calls `chunk_data`
+//!    on the previous tail plus up to SEG_SIZE (1 MB) of fresh data. The
+//!    buffer can exceed 1 MB. Offsets are relative to this buffer and chunks
+//!    from `chunk_data` must tile it completely. The default defers the last
+//!    chunk and emits it at EOF. Keep this provisional tail out of learned
+//!    history. If earlier boundaries need lookahead or a cut needs bytes
+//!    from a previous chunk, override `chunk_stream` (see `lmc.rs`).
 //! 4. **`estimate_chunk_count` must not panic** for any input, including an
 //!    empty slice (integer division by a `min` of 0 panics — division by zero
 //!    in Rust is a defined panic, not undefined behaviour; `ChunkerConfig`
@@ -254,7 +244,7 @@ mod tests {
 
     #[test]
     fn storage_style_feed_matches_the_whole_buffer_chunking() {
-        // pitfall 3, the way `StorageWriter::write` really calls the chunker:
+        // pitfall 3, simulate the default `chunk_stream` behavior:
         // every call gets `rest + segment`, the last chunk of every call is
         // kept as the next `rest` and re-cut with the next segment. Seeded
         // random data, because every chunker must behave identically on it.

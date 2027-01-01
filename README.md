@@ -37,21 +37,50 @@ deduplication methods.
 
 ## Chunking algorithms
 
-To use different chunking algorithms with the file system, they must implement ``Chunker`` trait, which has the
-following definition:
+Implement [`Chunker`](src/lib.rs) for a type that implements `Debug`.
+The two required methods are
 
 ```rust
-pub trait Chunker {
-    fn chunk_data(&mut self, data: &[u8], empty: Vec<Chunk>) -> Vec<Chunk>;
-    fn estimate_chunk_count(&self, data: &[u8]) -> usize;
-}
+fn chunk_data(&mut self, data: &[u8], empty: Vec<Chunk>) -> Vec<Chunk>;
+fn estimate_chunk_count(&self, data: &[u8]) -> usize;
 ```
 
-Comments for each method are provided in [lib.rs](src/lib.rs).
+`chunk_data` covers the entire input, including a short tail. Storage calls
+`chunk_stream`, which by default defers the last chunk until more data arrives
+or EOF confirms the tail. Override it for algorithms that need extra context
+across reads, as in [LMC](src/chunkers/lmc.rs).
 
 QuickCDC is available as `chunkers::{QuickChunker, QuickCdcConfig}` and CLI `--chunker quick`.
 Its jump controls, paper reference, experiment methodology and results are in
 [benchmarks/README.md](benchmarks/README.md).
+
+### Local maximum chunking (LMC)
+
+This variant of [Bjørner, Blass and Gurevich (2010)](https://doi.org/10.1016/j.jcss.2009.06.004)
+cuts after a byte strictly greater than all `h` bytes on each side.
+The whole window of `w = 2h + 1` bytes must fit in the stream and can span
+earlier cuts. The minimum suppresses early cuts, the maximum forces a cut,
+and EOF resolves the remaining tail. Use an odd width of at least 3 bytes
+with `h < max`.
+
+```rust
+use chunkfs::chunkers::{ChunkerConfig, ChunkerRegistry, LmcChunker, LmcConfig};
+
+let sizes = ChunkerConfig::new(2048, 8192, 32768)?;
+let estimated = ChunkerRegistry::get("lmc", sizes)?;
+let explicit = LmcChunker::new(LmcConfig { sizes, window: Some(513) })?;
+```
+
+The equivalent CLI options are `--chunker lmc --min 2 --avg 8 --max 32`
+and optionally `--lmc-window 513` (`lmc-window = 513` in TOML).
+Sizes are in KiB on the CLI and the width is in bytes. Omitting the width
+estimates `h ≈ 128 ln(1 + (avg − min)/256)` using byte sizes, rounded to the
+nearest integer with a floor of one. This gives `w = 825` for the defaults
+of `LmcChunker`. The estimate assumes uniform bytes. Ties, correlations and
+the size bounds can change the observed average.
+
+Run `cargo bench --locked --bench lmc` to compare chunking throughput with
+FastCDC and Rabin on seeded input.
 
 ### Chunk sizes
 
@@ -157,7 +186,8 @@ Options:
       --config <CONFIG>            Path to a config (exclusive)
       --database <DATABASE>        Underlying database [possible values: hashmap]
       --hasher <HASHER>            Hasher used for chunks [possible values: sha256, simple]
-      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast, quick]
+      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast, lmc, quick]
+      --lmc-window <LMC_WINDOW>    LMC odd window width in bytes (estimated from min and avg by default)
       --quick-jump <QUICK_JUMP>    QuickCDC minimum jump size in KB; zero disables this jump
       --quick-normalization <QUICK_NORMALIZATION>
                                    QuickCDC mask-bit adjustment around the target size [default: 1]

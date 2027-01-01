@@ -1,4 +1,4 @@
-use super::{ChunkerConfig, QuickCdcConfigError};
+use super::{AlgorithmConfigError, ChunkerConfig};
 use crate::ChunkerRef;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 pub enum RegistryError {
     /// No factory is registered under this name.
     UnknownChunker(String),
-    /// QuickCDC rejected the configuration.
-    InvalidConfig(QuickCdcConfigError),
+    /// The chosen algorithm rejected the configuration.
+    InvalidConfig(AlgorithmConfigError),
 }
 
 impl fmt::Display for RegistryError {
@@ -31,7 +31,7 @@ impl std::error::Error for RegistryError {
     }
 }
 
-type Factory = fn(ChunkerConfig) -> Result<ChunkerRef, RegistryError>;
+type Factory = fn(ChunkerConfig) -> Result<ChunkerRef, AlgorithmConfigError>;
 
 /// Built-in chunkers indexed by their case-sensitive names.
 ///
@@ -68,18 +68,19 @@ impl ChunkerRegistry {
 
     /// Creates a fresh chunker with the supplied minimum, average and maximum sizes.
     /// `fixed` uses the average as its chunk length. `seq-inc` uses
-    /// increasing mode, while `seq-dec` uses decreasing mode. Other settings
+    /// increasing mode, while `seq-dec` uses decreasing mode. `lmc` estimates its
+    /// window from the minimum and average sizes. Other settings
     /// use algorithm defaults.
     ///
     /// Callers must supply sizes supported by the selected algorithm.
-    /// Returns [`RegistryError::UnknownChunker`] for an unregistered name or
-    /// [`RegistryError::InvalidConfig`] if QuickCDC rejects the configuration.
+    /// Returns [`RegistryError::UnknownChunker`] for an unregistered name,
+    /// or [`RegistryError::InvalidConfig`] for algorithm-specific errors.
     pub fn get(name: &str, sizes: ChunkerConfig) -> Result<ChunkerRef, RegistryError> {
         let factory = Self::builtins()
             .factories
             .get(name)
             .ok_or_else(|| RegistryError::UnknownChunker(name.to_owned()))?;
-        factory(sizes)
+        factory(sizes).map_err(RegistryError::InvalidConfig)
     }
 
     /// Returns registered names in alphabetical order.
@@ -93,8 +94,8 @@ mod tests {
     use super::*;
     use crate::chunkers::seq::{Config, OperationMode};
     use crate::chunkers::{
-        FSChunker, FastChunker, LeapChunker, QuickCdcConfig, QuickChunker, RabinChunker,
-        SeqChunker, SuperChunker, UltraChunker,
+        FSChunker, FastChunker, LeapChunker, LmcChunker, LmcConfig, LmcConfigError, QuickCdcConfig,
+        QuickChunker, RabinChunker, SeqChunker, SuperChunker, UltraChunker,
     };
     use crate::Chunker;
     use rand::{rngs::StdRng, RngCore, SeedableRng};
@@ -104,10 +105,14 @@ mod tests {
         let mut data = vec![0; 256 * 1024];
         StdRng::seed_from_u64(42).fill_bytes(&mut data);
         let sizes = ChunkerConfig::new(1024, 4096, 16384).unwrap();
-        let cases: [(&str, Box<dyn Chunker>); 9] = [
+        let cases: [(&str, Box<dyn Chunker>); 10] = [
             ("fast", Box::new(FastChunker::new(sizes.into()))),
             ("fixed", Box::new(FSChunker::new(sizes.avg()))),
             ("leap", Box::new(LeapChunker::new(sizes.into()))),
+            (
+                "lmc",
+                Box::new(LmcChunker::new(LmcConfig::new(sizes)).unwrap()),
+            ),
             (
                 "quick",
                 Box::new(QuickChunker::new(QuickCdcConfig::new(sizes)).unwrap()),
@@ -146,6 +151,28 @@ mod tests {
         }
     }
 
+    fn assert_invalid_config<E: std::error::Error + PartialEq + 'static>(
+        error: RegistryError,
+        expected: E,
+        wrap: fn(E) -> AlgorithmConfigError,
+    ) {
+        use std::error::Error;
+        assert_eq!(error.to_string(), expected.to_string());
+        let source = error.source().unwrap().source().unwrap();
+        assert_eq!(source.downcast_ref::<E>(), Some(&expected));
+        assert_eq!(error, RegistryError::InvalidConfig(wrap(expected)));
+    }
+
+    #[test]
+    fn invalid_lmc_window() {
+        let sizes = ChunkerConfig::new(1, 1, 1).unwrap();
+        assert_invalid_config(
+            ChunkerRegistry::get("lmc", sizes).unwrap_err(),
+            LmcConfigError { width: 3, max: 1 },
+            AlgorithmConfigError::Lmc,
+        );
+    }
+
     #[test]
     fn unknown_name() {
         assert_eq!(
@@ -159,9 +186,10 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     fn invalid_quick_sizes() {
         let sizes = ChunkerConfig::new(1024, 1 << 53, 1 << 54).unwrap();
-        assert_eq!(
+        assert_invalid_config(
             ChunkerRegistry::get("quick", sizes).unwrap_err(),
-            RegistryError::InvalidConfig(QuickCdcConfig::new(sizes).validate().unwrap_err())
+            QuickCdcConfig::new(sizes).validate().unwrap_err(),
+            AlgorithmConfigError::QuickCdc,
         );
     }
 

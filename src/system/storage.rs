@@ -325,6 +325,7 @@ where
     hasher: &'handle mut Box<dyn Hasher<Hash = Hash>>,
     pending_chunk_time: Duration,
     rest: Vec<u8>,
+    context: usize,
 }
 
 impl<'handle, Hash> StorageWriter<'handle, Hash>
@@ -340,34 +341,45 @@ where
             hasher,
             pending_chunk_time: Duration::ZERO,
             rest: vec![],
+            context: 0,
         }
     }
 
-    /// Stores complete chunks and returns their spans and timings. If only the
-    /// tail remains, returns `None` and carries the chunking time forward to
-    /// the next batch or [`Self::flush`].
+    /// Accepts up to `SEG_SIZE` bytes from the input stream.
+    ///
+    /// Stores only chunks with stable boundaries, which may include bytes from
+    /// previous calls. Returns their spans and timing measurements. The remaining
+    /// bytes wait for more input or [`Self::flush`].
     fn write<K, B: Database<Hash, DataContainer<K>>>(
         &mut self,
         data: &[u8],
         base: &mut B,
     ) -> io::Result<Option<SpansInfo<Hash>>> {
-        let mut buffer = self.rest.clone();
-        buffer.extend_from_slice(data);
+        self.rest.extend_from_slice(data);
+        self.process(base, false)
+    }
 
-        let empty = Vec::with_capacity(self.chunker.lock().unwrap().estimate_chunk_count(&buffer));
-
+    fn process<K, B: Database<Hash, DataContainer<K>>>(
+        &mut self,
+        base: &mut B,
+        eof: bool,
+    ) -> io::Result<Option<SpansInfo<Hash>>> {
+        let buffer = &self.rest;
+        let mut chunker = self.chunker.lock().unwrap();
+        let empty = Vec::with_capacity(chunker.estimate_chunk_count(buffer));
         let start = Instant::now();
-        let mut chunks = self.chunker.lock().unwrap().chunk_data(&buffer, empty);
+        let (chunks, keep) = chunker.chunk_stream(buffer, self.context, eof, empty);
         self.pending_chunk_time += elapsed(start);
+        drop(chunker);
 
-        let Some(tail) = chunks.pop() else {
+        let Some(last) = chunks.last() else {
+            debug_assert!(!eof || self.context == buffer.len());
             return Ok(None);
         };
-        self.rest = buffer[tail.range()].to_vec();
-
-        if chunks.is_empty() {
-            return Ok(None);
-        }
+        let consumed = last.range().end;
+        debug_assert_eq!(chunks[0].range().start, self.context);
+        debug_assert!(keep <= consumed && consumed <= buffer.len());
+        debug_assert!(!eof || consumed == buffer.len());
 
         let start = Instant::now();
         let hashes = chunks
@@ -376,26 +388,19 @@ where
             .collect::<Vec<_>>();
         let hash_time = elapsed(start);
 
-        let chunks = chunks
-            .iter()
-            .map(|chunk| buffer[chunk.range()].to_vec())
-            .collect::<Vec<_>>();
-
-        let total_length = chunks.iter().map(|chunk| chunk.len()).sum::<usize>();
-
-        // have to copy hashes? or do something else?
-        let spans = hashes
-            .iter()
-            .zip(chunks.iter())
-            .map(|(hash, chunk)| Span::new(hash.clone(), chunk.len()))
-            .collect();
-
-        let converted_chunks = chunks
+        let total_length = consumed - self.context;
+        let (spans, pairs) = hashes
             .into_iter()
-            .map(|chunk| DataContainer(Data::Chunk(chunk)));
-
-        let pairs = hashes.into_iter().zip(converted_chunks).collect(); // we allocate memory for (K, V) pairs, which is not really required
+            .zip(chunks)
+            .map(|(hash, chunk)| {
+                let span = Span::new(hash.clone(), chunk.length());
+                let data = DataContainer(Data::Chunk(buffer[chunk.range()].to_vec()));
+                (span, (hash, data))
+            })
+            .unzip();
         base.insert_multi(pairs)?;
+        self.rest.drain(..consumed - keep);
+        self.context = keep;
 
         Ok(Some(SpansInfo {
             spans,
@@ -407,33 +412,15 @@ where
         }))
     }
 
-    /// Stores the final tail and reports its hashing time and any pending
-    /// chunking time. Returns `None` if there is no tail.
+    /// Resolve any remaining boundaries with the true end of input.
     fn flush<K, B: Database<Hash, DataContainer<K>>>(
         &mut self,
         base: &mut B,
     ) -> io::Result<Option<SpansInfo<Hash>>> {
-        if self.rest.is_empty() {
+        if self.rest.len() == self.context {
             return Ok(None);
         }
-
-        let remainder = self.rest.to_vec();
-        let remainder_length = remainder.len();
-        let start = Instant::now();
-        let hash = self.hasher.hash(&remainder);
-        let hash_time = elapsed(start);
-
-        base.insert(hash.clone(), DataContainer(Data::Chunk(remainder)))?;
-
-        let span = Span::new(hash, remainder_length);
-        Ok(Some(SpansInfo {
-            spans: vec![span],
-            measurements: WriteMeasurements::new(
-                std::mem::take(&mut self.pending_chunk_time),
-                hash_time,
-            ),
-            total_length: remainder_length,
-        }))
+        self.process(base, true)
     }
 }
 
@@ -529,7 +516,7 @@ mod tests {
             .chain(&b"e"[..]);
         // Four passes produce "abc", one more defers "de" until flush.
         let ms = Duration::from_millis;
-        TIMINGS_MS.set(Some(&[1, 2, 3, 4, 50, 6, 70]));
+        TIMINGS_MS.set(Some(&[1, 2, 3, 4, 50, 6, 5, 70]));
         let spans = storage.write_from_stream(reader, &chunker).unwrap();
         assert_eq!(TIMINGS_MS.take(), Some([].as_slice()));
         assert_eq!(spans.len(), 2);
@@ -537,7 +524,10 @@ mod tests {
             spans[0].measurements,
             WriteMeasurements::new(ms(10), ms(50))
         );
-        assert_eq!(spans[1].measurements, WriteMeasurements::new(ms(6), ms(70)));
+        assert_eq!(
+            spans[1].measurements,
+            WriteMeasurements::new(ms(11), ms(70))
+        );
         let hashes: Vec<_> = spans
             .into_iter()
             .flat_map(|info| info.spans)
@@ -552,7 +542,7 @@ mod tests {
         let mut fs = crate::create_cdc_filesystem(HashMap::new(), SimpleHasher);
         let mut file = fs.create_file("test", FSChunker::default()).unwrap();
         let ms = Duration::from_millis;
-        TIMINGS_MS.set(Some(&[2, 3]));
+        TIMINGS_MS.set(Some(&[2, 8, 3]));
         fs.write_to_file(&mut file, &[]).unwrap();
         fs.write_from_stream(&mut file, std::io::empty()).unwrap();
         fs.write_to_file(&mut file, b"tail").unwrap();
@@ -560,8 +550,70 @@ mod tests {
         assert_eq!(fs.read_file_complete(&file).unwrap(), b"tail");
         assert_eq!(
             fs.close_file(file).unwrap(),
-            WriteMeasurements::new(ms(2), ms(3))
+            WriteMeasurements::new(ms(10), ms(3))
         );
+    }
+
+    #[test]
+    fn lmc_stream_matches_one_pass_across_short_reads() {
+        use crate::chunkers::{ChunkerConfig, LmcChunker, LmcConfig};
+        use crate::Chunker;
+        use std::io::Read;
+
+        struct ShortReads<'a> {
+            data: &'a [u8],
+            step: usize,
+        }
+
+        impl Read for ShortReads<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let limit = self.step.min(buf.len());
+                self.data.read(&mut buf[..limit])
+            }
+        }
+
+        let sizes = ChunkerConfig::new(2, 4, 6).unwrap();
+        for data in [
+            vec![0, 0, 0, 0, 255, 0, 0, 0],
+            vec![0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0],
+            // With width 7, the peak at index 4 rules out the candidate at
+            // index 6 across a cut. The final short tail needs an EOF flush.
+            vec![0, 0, 0, 0, 255, 0, 200, 0, 0, 0, 0, 0, 0],
+            (0..64).map(|i| (i * 37 % 13) as u8).collect(),
+        ] {
+            for width in [3, 7, 11] {
+                let mut lmc = LmcChunker::new(LmcConfig {
+                    sizes,
+                    window: Some(width),
+                })
+                .unwrap();
+                let expected = lmc.chunk_data(&data, vec![]);
+                let chunker = lmc.into();
+                let expected_bytes: Vec<_> =
+                    expected.iter().map(|chunk| &data[chunk.range()]).collect();
+                let check = |reader: &mut dyn Read| {
+                    let mut storage = ChunkStorage::new(
+                        HashMap::<Vec<u8>, DataContainer<()>>::new(),
+                        SimpleHasher.into(),
+                        HashMap::default(),
+                    );
+                    let spans = storage.write_from_stream(reader, &chunker).unwrap();
+                    let actual: Vec<_> = spans
+                        .into_iter()
+                        .flat_map(|info| info.spans)
+                        .map(|span| span.hash)
+                        .collect();
+                    assert_eq!(actual, expected_bytes, "width={width}, data={data:?}");
+                    assert_eq!(storage.size_written, data.len());
+                };
+                for split in 1..data.len() {
+                    check(&mut data[..split].chain(&data[split..]));
+                }
+                for step in [1, 2, 3, 5] {
+                    check(&mut ShortReads { data: &data, step });
+                }
+            }
+        }
     }
 
     #[test]

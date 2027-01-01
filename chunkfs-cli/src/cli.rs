@@ -2,8 +2,8 @@ use crate::reports::ReportInputs;
 use chunkfs::bench::{CDCFixture, Dataset};
 use chunkfs::chunkers::seq::OperationMode;
 use chunkfs::chunkers::{
-    seq, ChunkerConfig, FSChunker, FastChunker, LeapChunker, QuickCdcConfig, QuickChunker,
-    RabinChunker, SeqChunker, SizeParams, SuperChunker, UltraChunker,
+    seq, ChunkerConfig, FSChunker, FastChunker, LeapChunker, LmcChunker, LmcConfig, QuickCdcConfig,
+    QuickChunker, RabinChunker, SeqChunker, SizeParams, SuperChunker, UltraChunker,
 };
 use chunkfs::hashers::{Sha256Hasher, SimpleHasher};
 use chunkfs::{ChunkHash, ChunkerRef, DataContainer, Hasher, IterableDatabase, KB};
@@ -41,6 +41,7 @@ enum CliChunker {
     Leap,
     FixedSize,
     Fast,
+    Lmc,
     Quick,
 }
 
@@ -54,6 +55,12 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         let message = format!("invalid chunk sizes (in bytes): {error}");
         io::Error::new(io::ErrorKind::InvalidInput, message)
     })?;
+    if args.lmc_window.is_some() && args.chunker != CliChunker::Lmc {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--lmc-window requires --chunker lmc",
+        ));
+    }
     let params = SizeParams::from(sizes);
 
     let chunker = match args.chunker {
@@ -72,6 +79,12 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         CliChunker::Leap => LeapChunker::new(params).into(),
         CliChunker::FixedSize => FSChunker::new(params.min).into(),
         CliChunker::Fast => FastChunker::new(params).into(),
+        CliChunker::Lmc => LmcChunker::new(LmcConfig {
+            sizes,
+            window: args.lmc_window,
+        })
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+        .into(),
         CliChunker::Quick => {
             let mut config = QuickCdcConfig::new(sizes);
             if let Some(jump) = args.quick_jump {
@@ -129,6 +142,10 @@ struct CliArgs {
     /// Chunking algorithm
     #[arg(long)]
     chunker: CliChunker,
+
+    /// LMC odd window width in bytes (estimated from min and avg by default)
+    #[arg(long)]
+    lmc_window: Option<usize>,
 
     /// QuickCDC minimum jump size in KB; zero disables this jump
     #[arg(long)]

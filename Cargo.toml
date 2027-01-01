@@ -56,3 +56,7 @@ harness = false
 [[bench]]
 name = "quickcdc"
 harness = false
+
+[[bench]]
+name = "lmc"
+harness = false
